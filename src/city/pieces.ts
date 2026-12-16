@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { GeoBuilder } from '../util/geo';
 import { Piece } from '../util/instancing';
-import { facadeMaterial, glow, shopfrontMaterial, std } from './materials';
+import { BEVEL_ATTRS } from './interior';
+import { bevelled, facadeMaterial, glow, shopfrontMaterial, std } from './materials';
 
 /**
  * The 12 reusable building pieces. Each is built once and drawn many times with
@@ -14,48 +15,51 @@ import { facadeMaterial, glow, shopfrontMaterial, std } from './materials';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
-const roof = std(0x0c0d10, 0.92);
-const roofLight = std(0x23242a, 0.85);
+// roofs of rounded shells take the same bevel offsets as their walls
+const roof = bevelled(std(0x0c0d10, 0.92));
+const roofLight = bevelled(std(0x23242a, 0.85));
+/** Builder for parts drawn with a facade (or bevelled) material: those read the bevel offsets. */
+const facadeBuilder = () => new GeoBuilder(BEVEL_ATTRS);
 const trim = std(0x3a3b40, 0.6);
 const steel = std(0x2b2e33, 0.45, 0.6);
 
 export const facades = {
-  glass: facadeMaterial({ color: 0x0f1520, rough: 0.12, metal: 0.55, cell: [1.6, 3.8], frame: [0.06, 0.1], lit: 0.30,
-                          colA: 0xb5e6ff, colB: 0xfff0d0, strength: 1.3, glass: 0x070b12,
-                          margin: 0.3, topMargin: 0.6, recess: 0.05 }),
+  glass: facadeMaterial({ color: 0x0f1520, rough: 0.22, metal: 0.35, cell: [1.6, 3.8], frame: [0.06, 0.1], lit: 0.30,
+                          colA: 0xb5e6ff, colB: 0xfff0d0, strength: 0.9, glass: 0x070b12,
+                          margin: 0.6, topMargin: 0.6, recess: 0.05, room: 1, glassT: 0.6, reflK: 1.5 }),
   office: facadeMaterial({ color: 0x55565c, rough: 0.8, cell: [3.0, 3.6], frame: [0.04, 0.26], lit: 0.38,
-                           colA: 0xfff2da, colB: 0xcfe8ff, strength: 1.2, margin: 0.9, topMargin: 1.6, recess: 0.18, bands: true }),
+                           colA: 0xfff2da, colB: 0xcfe8ff, strength: 0.8, margin: 0.9, topMargin: 1.6, recess: 0.18, bands: true, room: 1 }),
   podium: facadeMaterial({ color: 0x24252b, rough: 0.5, cell: [3.4, 4.6], frame: [0.05, 0.12], lit: 0.55,
-                           colA: 0xffc98a, colB: 0xbfe0ff, strength: 1.0, margin: 0.8, topMargin: 1.4, recess: 0.25 }),
+                           colA: 0xffc98a, colB: 0xbfe0ff, strength: 0.55, margin: 0.8, topMargin: 1.4, recess: 0.25, room: 2, glassT: 0.9 }),
   brick: facadeMaterial({ color: 0xffffff, rough: 0.85, cell: [3.2, 3.2], frame: [0.26, 0.2], lit: 0.42,
-                          colA: 0xffb060, colB: 0xff9fb8, strength: 1.25, zr: [-1, 0], margin: 0.7, topMargin: 1.4,
+                          colA: 0xffb060, colB: 0xff9fb8, strength: 0.8, zr: [-1, 0], margin: 0.7, topMargin: 1.4,
                           recess: 0.2, doors: true, bands: true }),
   brickTenement: facadeMaterial({ color: 0xffffff, rough: 0.85, cell: [3.2, 3.2], frame: [0.26, 0.2], lit: 0.42,
-                          colA: 0xffb060, colB: 0xff9fb8, strength: 1.25, zr: [-1, 0], topMul: 20.0, margin: 0.7,
+                          colA: 0xffb060, colB: 0xff9fb8, strength: 0.8, zr: [-1, 0], topMul: 20.0, margin: 0.7,
                           topMargin: 1.0, recess: 0.2, doors: true, bands: true }),
   shopUpper: facadeMaterial({ color: 0xffffff, rough: 0.85, cell: [2.8, 3.2], frame: [0.22, 0.22], lit: 0.45,
-                              colA: 0xffc070, colB: 0xffe0b0, strength: 1.2, y0: 4.4, zr: [-1, 0], margin: 0.6,
+                              colA: 0xffc070, colB: 0xffe0b0, strength: 0.8, y0: 4.4, zr: [-1, 0], margin: 0.6,
                               topMargin: 1.2, recess: 0.18, bands: true }),
   warehouse: facadeMaterial({ color: 0x3d4046, rough: 0.75, metal: 0.2, cell: [7.0, 9.0], frame: [0.3, 0.72], lit: 0.25,
-                              colA: 0xffb347, colB: 0xffd27a, strength: 1.1, y0: 1.0, topMul: 0.72, margin: 2.0,
-                              topMargin: 0.4, recess: 0.1 }),
+                              colA: 0xffb347, colB: 0xffd27a, strength: 0.8, y0: 1.0, topMul: 0.72, margin: 2.0,
+                              topMargin: 0.4, recess: 0.1, room: 3, glassT: 0.7, reflK: 0.8 }),
 };
 
-/** Simple box shell: walls with material 0, roof with material 1. */
-function shell(g: GeoBuilder, x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) {
-  g.box([x0, y0, z0], [x1, y1, z1], 1, 'px nx py pz nz', 0);
+/** Box shell with rounded corners and roof edge (radius r metres): walls with material 0, roof with material 1. */
+function shell(g: GeoBuilder, x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, r: number) {
+  g.roundedBox([x0, y0, z0], [x1, y1, z1], r, 0, 1);
 }
 
 // 1. Glass tower body (Spire Row)
 function glassTower(): Piece {
-  const g = new GeoBuilder();
-  shell(g, -0.5, 0.5, 0, 1, -0.5, 0.5);
+  const g = facadeBuilder();
+  shell(g, -0.5, 0.5, 0, 1, -0.5, 0.5, 0.5);
   return new Piece('glassTower', [{ geometry: g.build(), material: [facades.glass, roof] }]);
 }
 
 // 2. Tower crown: tapered top with light strips along the edges and an aircraft beacon
 function towerCrown(): Piece {
-  const body = new GeoBuilder();
+  const body = facadeBuilder();
   const t = 0.72; // top size ratio
   const corners = (s: number, y: number) => [V(-s / 2, y, s / 2), V(s / 2, y, s / 2), V(s / 2, y, -s / 2), V(-s / 2, y, -s / 2)];
   const b0 = corners(1, 0), b1 = corners(t, 1);
@@ -91,8 +95,8 @@ function towerCrown(): Piece {
 
 // 3. Office slab with ribbon windows and a parapet
 function officeSlab(): Piece {
-  const g = new GeoBuilder();
-  shell(g, -0.5, 0.5, 0, 1, -0.5, 0.5);
+  const g = facadeBuilder();
+  shell(g, -0.5, 0.5, 0, 1, -0.5, 0.5, 0.4);
   g.box([-0.5, 1, -0.5], [0.5, 1.015, -0.48], 2);
   g.box([-0.5, 1, 0.48], [0.5, 1.015, 0.5], 2);
   g.box([-0.5, 1, -0.5], [-0.48, 1.015, 0.5], 2);
@@ -102,8 +106,8 @@ function officeSlab(): Piece {
 
 // 4. Podium: wide base with tall, mostly lit lobby and retail floors
 function podium(): Piece {
-  const g = new GeoBuilder();
-  shell(g, -0.5, 0.5, 0, 1, -0.5, 0.5);
+  const g = facadeBuilder();
+  shell(g, -0.5, 0.5, 0, 1, -0.5, 0.5, 0.35);
   const lip = new GeoBuilder();
   lip.box([-0.51, 0.93, -0.51], [0.51, 1.0, 0.51], 0, 'px nx pz nz py');
   return new Piece('podium', [
@@ -114,16 +118,16 @@ function podium(): Piece {
 
 // 5. Walk-up: 4-8 storey residential block with a cornice (Lantern Market)
 function walkUp(): Piece {
-  const g = new GeoBuilder();
-  shell(g, -0.5, 0.5, 0, 1, -1, 0);
+  const g = facadeBuilder();
+  shell(g, -0.5, 0.5, 0, 1, -1, 0, 0.12);
   g.box([-0.52, 0.965, -1.02], [0.52, 1.0, 0.02], 2, 'px nx pz nz py ny');
   return new Piece('walkUp', [{ geometry: g.build(), material: [facades.brick, roof, trim], colorSlot: 0 }]);
 }
 
 // 6. Shop house: lit ground-floor shop front, awning, flats above
 function shopHouse(): Piece {
-  const body = new GeoBuilder();
-  shell(body, -0.5, 0.5, 0, 1, -1, 0);
+  const body = facadeBuilder();
+  shell(body, -0.5, 0.5, 0, 1, -1, 0, 0.1);
   const front = new GeoBuilder();
   front.quad(V(-0.46, 0.25, 0.03), V(0.46, 0.25, 0.03), V(0.46, 3.5, 0.03), V(-0.46, 3.5, 0.03), 0);
   const awning = new GeoBuilder();
@@ -132,7 +136,7 @@ function shopHouse(): Piece {
   awning.quad(V(-0.48, 3.3, 1.7), V(0.48, 3.3, 1.7), V(0.48, 3.55, 1.7), V(-0.48, 3.55, 1.7), 0);
   return new Piece('shopHouse', [
     { geometry: body.build(), material: [facades.shopUpper, roof], colorSlot: 0 },
-    { geometry: front.build(), material: shopfrontMaterial(1.05), colorSlot: 1, scaleMask: [1, 0, 0] },
+    { geometry: front.build(), material: shopfrontMaterial(0.6), colorSlot: 1, scaleMask: [1, 0, 0] },
     { geometry: awning.build(), material: std(0xffffff, 0.6), colorSlot: 2, scaleMask: [1, 0, 0] },
   ]);
 }
@@ -142,8 +146,8 @@ const TEN_FLOORS = 6;
 const FLOOR_H = 3.2;
 function tenement(): Piece {
   const H = TEN_FLOORS * FLOOR_H + 0.8;
-  const body = new GeoBuilder();
-  shell(body, -0.5, 0.5, 0, H, -1, 0);
+  const body = facadeBuilder();
+  shell(body, -0.5, 0.5, 0, H, -1, 0, 0.12);
   const balc = new GeoBuilder();
   for (let f = 1; f < TEN_FLOORS; f++) {
     const y = f * FLOOR_H;
@@ -179,7 +183,7 @@ function roofClutter(): Piece {
 
 // 9. Warehouse with a saw-tooth roof and glowing skylights (Harbor Works)
 function warehouse(): Piece {
-  const g = new GeoBuilder();
+  const g = facadeBuilder();
   const wallTop = 0.72;
   g.box([-0.5, 0, -0.5], [0.5, wallTop, 0.5], 1, 'px nx pz nz', 0);
   const teeth = 5;

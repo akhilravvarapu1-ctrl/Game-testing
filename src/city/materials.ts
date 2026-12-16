@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BEVEL_DECL, BEVEL_VERT, INTERIOR_GLSL } from './interior';
 
 /** Uniforms shared by every procedural material (time, global window brightness). */
 export const shared = {
@@ -12,6 +13,33 @@ export const shared = {
  * scene.environment.
  */
 export const envRef: { tex: THREE.Texture | null } = { tex: null };
+const ownEnvMats: THREE.MeshStandardMaterial[] = [];
+
+/** Give a material its own (weaker or stronger) copy of the environment map, now or once it exists. */
+export function useOwnEnv<T extends THREE.MeshStandardMaterial>(m: T, intensity: number): T {
+  m.envMapIntensity = intensity;
+  m.envMap = envRef.tex;
+  if (!envRef.tex) ownEnvMats.push(m);
+  return m;
+}
+
+/** Set the city's environment map; materials made before it existed pick it up here. */
+export function setEnvironment(tex: THREE.Texture | null) {
+  envRef.tex = tex;
+  for (const m of ownEnvMats) { m.envMap = tex; m.needsUpdate = true; }
+  ownEnvMats.length = 0;
+}
+
+/** Let a standard material round building edges (geometry from GeoBuilder.roundedBox). */
+export function bevelled<T extends THREE.Material>(m: T): T {
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>\n${BEVEL_DECL}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BEVEL_VERT}`);
+  };
+  m.customProgramCacheKey = () => 'bevelled';
+  return m;
+}
 
 export interface FacadeOpts {
   color: number;
@@ -37,6 +65,9 @@ export interface FacadeOpts {
   recess?: number;        // how deep the glass sits behind the wall face (m)
   doors?: boolean;        // street doors on the ground floor
   bands?: boolean;        // floor slab lines and window sills
+  room?: number;          // what is behind the windows: 0 home, 1 open-plan office, 2 shop or lobby, 3 warehouse
+  glassT?: number;        // how much light the glass lets through (tinted tower glass lets through less)
+  reflK?: number;         // strength of the glass reflection
 }
 
 const HASH = /* glsl */ `
@@ -60,6 +91,7 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
     metalness: o.metal ?? 0.0,
     vertexColors: o.vertexColors ?? false,
   });
+  useOwnEnv(m, 0.12);
   const u = {
     uCell: { value: new THREE.Vector2(...o.cell) },
     uFrame: { value: new THREE.Vector2(...o.frame) },
@@ -76,13 +108,18 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
     uRecess: { value: o.recess ?? 0.15 },
     uDoors: { value: o.doors ? 1 : 0 },
     uBands: { value: o.bands ? 1 : 0 },
+    uRoom: { value: o.room ?? 0 },
+    uGlassT: { value: o.glassT ?? 0.85 },
+    uReflK: { value: o.reflK ?? 1.0 },
   };
   m.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, u, shared);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
         varying vec3 vFWPos; varying vec3 vFWNrm; varying vec3 vLP;
-        flat out float vSeed; flat out vec3 vLN; flat out vec3 vScale; flat out vec3 vTW;`)
+        flat out float vSeed; flat out vec3 vLN; flat out vec3 vScale; flat out vec3 vTW;
+        ${BEVEL_DECL}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BEVEL_VERT}`)
       .replace('#include <project_vertex>', `#include <project_vertex>
         vec4 fwp = vec4(transformed, 1.0);
         vec3 fwn = objectNormal;
@@ -111,8 +148,9 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
         uniform vec2 uCell; uniform vec2 uFrame; uniform float uLit; uniform vec3 uColA; uniform vec3 uColB;
         uniform float uStrength; uniform vec3 uGlass; uniform float uY0; uniform float uWinGain; uniform float uTime;
         uniform vec2 uZR; uniform float uTopMul; uniform float uMargin; uniform float uTopMargin; uniform float uRecess;
-        uniform float uDoors; uniform float uBands;
+        uniform float uDoors; uniform float uBands; uniform float uRoom; uniform float uGlassT; uniform float uReflK;
         ${HASH}
+        ${INTERIOR_GLSL}
         // window grid of one wall: returns 1 inside a glazed opening; id = (column, floor), f = position in the cell
         float fWinAt(vec2 q, float wallW, float top, out vec2 id, out vec2 f, out float cw, out float n) {
           float usable = wallW - 2.0 * uMargin;
@@ -127,42 +165,11 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
           float open = step(uFrame.x, f.x) * step(f.x, 1.0 - uFrame.x) * step(uFrame.y, f.y) * step(f.y, 1.0 - uFrame.y * 0.55);
           return inside * open;
         }
-        // interior mapping: what the eye sees through the glass inside a box-shaped room
-        vec3 fRoom(vec2 f, float cw, vec3 d, vec2 id, out float back) {
-          float H = uCell.y;
-          vec3 p = vec3(f.x * cw, f.y * H, 0.0);
-          float rs = fHash(id * 1.31 + vSeed * 17.0);
-          float D = 3.0 + 3.5 * rs;
-          float tx = d.x > 0.0 ? (cw - p.x) / d.x : p.x / max(-d.x, 1e-4);
-          float ty = d.y > 0.0 ? (H - p.y) / d.y : p.y / max(-d.y, 1e-4);
-          float tz = D / max(d.z, 1e-4);
-          float t = min(tx, min(ty, tz));
-          vec3 h = p + d * t;
-          vec3 tint = mix(vec3(1.0, 0.93, 0.82), vec3(0.85, 0.9, 1.0), fHash(id + vSeed * 3.0));
-          tint = mix(tint, vec3(0.9, 0.55, 0.5), step(0.85, rs));
-          float wallTone = 0.32 + 0.3 * fHash(id * 2.7 + vSeed);
-          vec2 lamp = vec2(cw * 0.5, D * 0.45);
-          float pool = exp(-dot(h.xz - lamp, h.xz - lamp) / 3.0);
-          vec3 c;
-          back = 0.0;
-          if (t == tz) {
-            c = tint * wallTone * (0.6 + 0.5 * smoothstep(0.0, H, h.y));
-            float furn = step(h.y, 0.55 + 0.5 * fHash(id * 4.1)) * step(abs(h.x - cw * (0.3 + 0.4 * rs)), 0.25 * cw + 0.3);
-            c *= 1.0 - 0.8 * furn;
-            float pic = step(abs(h.x - cw * 0.5), 0.35) * step(abs(h.y - H * 0.6), 0.25) * step(0.5, fHash(id * 7.7));
-            c = mix(c, vec3(0.08, 0.1, 0.14), pic * 0.8);
-            back = 1.0;
-          } else if (t == ty) {
-            c = d.y > 0.0 ? vec3(0.55) + vec3(1.2) * exp(-dot(h.xz - lamp, h.xz - lamp) / 1.2)
-                          : tint * vec3(0.16, 0.13, 0.11) * (0.5 + 1.6 * pool);
-          } else {
-            c = tint * wallTone * 0.75 * (0.6 + 0.6 * smoothstep(0.0, H, h.y));
-          }
-          return c * mix(1.0, 0.55, h.z / D);
-        }`)
+`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec3 fNw = normalize(vFWNrm);
         float fWall = step(abs(vLN.y), 0.35);
+        float fAxis = step(0.995, max(abs(vLN.x), abs(vLN.z)));       // flat wall, not a rounded corner
         // wall-local coordinates in metres: u along the wall from its left corner, h above the piece base
         vec3 ftl = vec3(vLN.z, 0.0, -vLN.x);
         float fAlong = dot(vLP.xz, ftl.xz);
@@ -182,9 +189,9 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
         float fDist = length(vFWPos - cameraPosition);
 
         vec2 fId, fF, fIdI, fFI; float fCw, fN, fCwI, fNI;
-        float fOuter = fWall * fWinAt(vec2(fU, fHgt), fWallW, fTop, fId, fF, fCw, fN);
+        float fOuter = fWall * fAxis * fWinAt(vec2(fU, fHgt), fWallW, fTop, fId, fF, fCw, fN);
         vec2 fSh = fD.xy * (uRecess / fD.z);
-        float fInner = fWall * fWinAt(vec2(fU, fHgt) + fSh, fWallW, fTop, fIdI, fFI, fCwI, fNI);
+        float fInner = fWall * fAxis * fWinAt(vec2(fU, fHgt) + fSh, fWallW, fTop, fIdI, fFI, fCwI, fNI);
         float fGlass = fOuter * fInner;
         float fReveal = fOuter * (1.0 - fInner);
 
@@ -194,34 +201,47 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
                     * step(0.3, fF.x) * step(fF.x, 0.7) * step(fF.y, 0.8) * step(0.0, fHgt) * step(fHgt, uCell.y);
         fGlass *= 1.0 - fDoor; fReveal *= 1.0 - fDoor;
 
-        // which rooms are lit, and with what light
+        // which rooms are lit, and with what light (offices light whole zones of a floor)
         vec2 fRid = fIdI + vec2(fSeed, vSeed * 31.0);
         float fR = fHash(fRid);
         float fFloor = fHash(vec2(fIdI.y, fSeed));
-        float fLit = step(1.0 - uLit * (0.55 + 0.9 * fFloor), fR);
-        float fV2 = fHash(fRid * 1.7);
-        vec3 fCol = mix(uColA, uColB, fHash(fRid.yx * 0.7)) * (0.45 + 0.75 * fV2);
-        float fTv = (1.0 - fLit) * step(0.9, fHash(fRid * 3.1));
+        float fOffice = step(0.5, uRoom) * step(uRoom, 1.5);
+        vec2 fZone = mix(fRid, vec2(floor(fIdI.x / 4.0), fIdI.y) + fSeed, fOffice);
+        float fLit = step(1.0 - uLit * (0.55 + 0.9 * fFloor), fHash(fZone));
+        vec3 fCol = mix(uColA, uColB, fHash(fZone.yx * 0.7)) * (0.55 + 0.6 * fHash(fRid * 1.7));
+        float fTv = (1.0 - fLit) * (1.0 - fOffice) * step(0.9, fHash(fRid * 3.1));
 
-        // what is behind the glass: curtains / blinds in front of the room
-        float fBack;
-        vec3 fRoomC = fRoom(fFI, fCwI, fD, fRid, fBack);
+        // the room behind the glass, traced in its own frame
+        float fRs = mix(fHash(fRid * 4.7), fFloor, fOffice);
+        float fRD = uRoom < 0.5 ? 3.5 + 2.5 * fRs : (uRoom < 1.5 ? 9.0 + 5.0 * fRs : (uRoom < 2.5 ? 5.0 + 3.0 * fRs : 16.0));
+        float fEx = uRoom < 0.5 ? 0.5 + 0.8 * fRs : (uRoom < 1.5 ? 30.0 : (uRoom < 2.5 ? 1.0 : 40.0));
+        vec3 fLc = fLit > 0.5 ? fCol : vec3(0.45, 0.55, 0.8);
+        vec3 fRad = iRoom(vec2(fFI.x * fCwI, fFI.y * uCell.y), fD, fCwI, uCell.y, fRD, fEx, uRoom,
+                          uMargin + fIdI.x * fCwI, fRs, fLit, fLc);
+        float fFar = smoothstep(90.0, 260.0, fDist);                   // far away: the rooms' average glow
+        fRad = mix(fRad, fLc * (fLit > 0.5 ? 0.42 : 0.012), fFar);
+
+        // curtains and blinds just behind the glass, a mullion in wide windows
         float fOx = (fFI.x - uFrame.x) / (1.0 - 2.0 * uFrame.x);
         float fOy = (fFI.y - uFrame.y) / (1.0 - 1.55 * uFrame.y);
-        float fCurt = step(0.45, fHash(fRid * 5.3));
+        float fCurt = step(0.45, fHash(fRid * 5.3)) * (1.0 - fOffice);
         float fCo = 0.1 + 0.3 * fHash(fRid * 6.1);
         float fCurtain = fCurt * (step(fOx, fCo) + step(1.0 - fCo, fOx)) * (0.85 + 0.15 * sin(fOx * 90.0));
-        float fBlind = (1.0 - fCurt) * step(0.6, fHash(fRid * 8.9)) * step(0.45, fract(fOy * 14.0));
+        float fBlind = (1.0 - fCurt) * step(0.6, fHash(fRid * 8.9)) * step(0.45, fract(fOy * 14.0)) * step(fOy, 0.25 + 0.75 * fHash(fRid * 9.7));
         float fMull = step(2.3, fCwI * (1.0 - 2.0 * uFrame.x)) * (1.0 - step(0.025, abs(fOx - 0.5)));
         vec3 fCurtCol = mix(vec3(0.9, 0.55, 0.35), vec3(0.7, 0.75, 0.85), fHash(fRid * 2.2));
-        vec3 fIn = fRoomC;
-        fIn = mix(fIn, fCurtCol * 0.55, clamp(fCurtain, 0.0, 1.0));
-        fIn = mix(fIn, vec3(0.5), fBlind * 0.85);
-        vec3 fEmit = fLit * fIn * fCol * uStrength;
+        fRad = mix(fRad, fCurtCol * (fLit * fCol * 0.55 + 0.015), clamp(fCurtain, 0.0, 1.0));
+        fRad = mix(fRad, vec3(0.55) * (fLit * fCol * 0.6 + 0.015), fBlind * 0.85);
         float fFlick = 0.6 + 0.4 * sin(uTime * 7.0 + fR * 40.0) * sin(uTime * 2.3 + fR * 9.0);
-        fEmit += fTv * fRoomC * vec3(0.2, 0.35, 0.9) * 0.5 * fFlick;
-        fEmit += (1.0 - fLit) * (1.0 - fTv) * fRoomC * vec3(0.012, 0.014, 0.022);
-        fEmit *= (1.0 - fMull) * fGlass * uWinGain;
+        fRad += fTv * vec3(0.2, 0.35, 0.9) * 0.18 * fFlick;
+        fRad *= 1.0 - fMull;
+
+        // the glass: mostly clear, reflecting a little of the street, much more at grazing angles
+        vec3 fRv = reflect(fV, fNw);
+        fRv.xz += (vec2(fHash(fIdI * 3.3 + fSeed), fHash(fIdI * 5.1 + fSeed)) - 0.5) * 0.04;   // panes are never quite flat
+        float fFres = 0.04 + 0.96 * pow(1.0 - fD.z, 5.0);
+        vec3 fEmit = (fRad * uStrength * uGlassT * (1.0 - fFres) + iReflect(normalize(fRv), fSeed, fFar) * fFres * uReflK)
+                   * fGlass * uWinGain;
 
         // ---- the wall itself
         vec3 fBase = diffuseColor.rgb;
@@ -240,7 +260,7 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
         fTone *= 1.0 + 0.22 * max(fSlab, fSill);
         // worn, slightly rounded corners and roof edge, wet dark base
         float fEdge = min(min(fU, fWallW - fU), fTop - fHgt);
-        fTone *= 1.0 + 0.3 * (1.0 - smoothstep(0.02, 0.16, fEdge)) - 0.12 * (1.0 - smoothstep(0.16, 0.7, fEdge));
+        fTone *= 1.0 - 0.12 * (1.0 - smoothstep(0.1, 0.8, fEdge)) * fAxis;                 // grime gathers at the corners
         float fGy = vFWPos.y - 0.15;
         fTone *= mix(0.42, 1.0, smoothstep(0.0, 1.4, fGy));
         fTone = mix(1.0, fTone, fWall);
@@ -252,6 +272,8 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
         float fWin = fGlass;`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         roughnessFactor = mix(roughnessFactor, 0.06, fWin);`)
+      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, 0.0, fWin);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         totalEmissiveRadiance += fEmit;
         // the door glows a little from the hallway light
@@ -260,7 +282,7 @@ export function facadeMaterial(o: FacadeOpts): THREE.MeshStandardMaterial {
         float fWash = exp(-max(fGy, 0.0) / 6.5) * (0.45 + 0.75 * fNoise(vec2(dot(vFWPos.xz, vTW.xz) / 11.0, fSide)));
         totalEmissiveRadiance += fWall * (1.0 - fWin) * (1.0 - fReveal) * diffuseColor.rgb * vec3(1.0, 0.72, 0.48) * 0.5 * fWash;`);
   };
-  m.customProgramCacheKey = () => `facade2-${o.vertexColors ? 1 : 0}`;
+  m.customProgramCacheKey = () => `facade3-${o.vertexColors ? 1 : 0}`;
   return m;
 }
 
@@ -389,43 +411,57 @@ export function radialTexture(): THREE.Texture {
 }
 
 /**
- * Lit shop window: mullions, a transom light band, shelves with goods and a darker counter,
- * all drawn in the shader in metres, so every shop front of any width looks different.
+ * Shop window: clear glass into a lit shop (interior mapping) with shelves of goods on the walls,
+ * a clothing rail or shelf unit and the odd shopper, ceiling spots, a light box above, mullions and a
+ * low wall under the glass. The glass reflects a little of the street, more at grazing angles.
  */
 export function shopfrontMaterial(intensity = 1.0): THREE.MeshBasicMaterial {
   const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 1, 1).multiplyScalar(intensity), toneMapped: false });
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vShop; flat out float vShopSeed;')
+      .replace('#include <common>', `#include <common>
+        varying vec2 vShop; varying vec3 vShopWP; flat out float vShopSeed; flat out float vShopW; flat out vec3 vShopAx; flat out vec3 vShopAz;`)
       .replace('#include <project_vertex>', `#include <project_vertex>
         #ifdef USE_INSTANCING
-          vShop = vec2(transformed.x * length(instanceMatrix[0].xyz), transformed.y);
+          mat4 sIM = instanceMatrix;
           vShopSeed = fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
         #else
-          vShop = transformed.xy; vShopSeed = 0.5;
-        #endif`);
+          mat4 sIM = mat4(1.0);
+          vShopSeed = 0.5;
+        #endif
+        float sSx = length(sIM[0].xyz);
+        vShop = vec2(transformed.x * sSx, transformed.y);
+        vShopW = 0.92 * sSx;
+        vShopWP = (modelMatrix * sIM * vec4(transformed, 1.0)).xyz;
+        vShopAx = normalize(mat3(modelMatrix) * sIM[0].xyz);
+        vShopAz = normalize(mat3(modelMatrix) * sIM[2].xyz);`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec2 vShop; flat in float vShopSeed;
-        float sH(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }`)
+        varying vec2 vShop; varying vec3 vShopWP; flat in float vShopSeed; flat in float vShopW; flat in vec3 vShopAx; flat in vec3 vShopAz;
+        ${INTERIOR_GLSL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
-        float bay = 1.6 + 0.6 * vShopSeed;
-        float u = vShop.x / bay;
-        float mull = step(0.94, abs(fract(u) - 0.5) * 2.0);
-        float v = vShop.y;
-        float transom = step(2.55, v) * step(v, 2.68);
-        float band = step(2.68, v);
-        float shelfRow = floor((v - 0.95) / 0.45);
-        float shelf = step(0.95, v) * step(v, 2.4) * step(fract((v - 0.95) / 0.45), 0.09);
-        float goods = step(0.95, v) * step(v, 2.4) * sH(vec2(floor(vShop.x / 0.22), shelfRow) + vShopSeed * 31.0);
-        vec3 c = vec3(0.62) + 0.38 * smoothstep(0.3, 2.6, v);
-        c *= mix(1.0, 0.55 + 0.6 * goods, 0.75);
-        c = mix(c, c * vec3(0.9, 0.6, 0.8) * goods * 1.3, step(0.82, goods) * 0.6);   // some bright packaging
-        c *= 1.0 - 0.65 * step(v, 0.9);                                                 // counter / low wall
-        c = mix(c, vec3(1.15), band * 0.6);
-        c *= (1.0 - 0.85 * max(mull, max(transom, shelf)));
+        vec3 sV = normalize(vShopWP - cameraPosition);
+        vec3 sD = normalize(vec3(dot(sV, vShopAx), sV.y, max(-dot(sV, vShopAz), 0.04)));
+        float sX = vShop.x + vShopW * 0.5;                 // metres from the left edge of the window
+        float sY = vShop.y - 0.25;                         // metres above the shop floor
+        float sDist = length(vShopWP - cameraPosition);
+        float sRs = vShopSeed;
+        vec3 sLc = mix(vec3(1.0, 0.9, 0.76), vec3(0.88, 0.95, 1.05), fract(sRs * 7.7));
+        vec3 sCol = iRoom(vec2(sX, sY), sD, vShopW, 3.0, 5.0 + 3.0 * fract(sRs * 3.3), 0.0, 2.0, 0.0, sRs, 1.0, sLc);
+        sCol = mix(sCol, sLc * 0.5, smoothstep(80.0, 220.0, sDist));
+        float bay = 1.6 + 0.6 * sRs;
+        float mull = step(0.95, abs(fract(sX / bay) - 0.5) * 2.0) + step(sX, 0.05) + step(vShopW - 0.05, sX);
+        float sill = step(sY, 0.35);
+        float band = step(2.45, sY);
+        // glass reflection
+        vec3 sR = reflect(sV, vShopAz);
+        float sF = 0.04 + 0.96 * pow(1.0 - sD.z, 5.0);
+        vec3 c = sCol * 0.9 * (1.0 - sF) + iReflect(sR, sRs * 9.0, smoothstep(90.0, 260.0, sDist)) * sF;
+        c = mix(c, vec3(0.03, 0.03, 0.035), clamp(mull, 0.0, 1.0));
+        c = mix(c, vec3(0.05, 0.045, 0.05), sill);
+        c = mix(c, sLc * (1.1 + 0.1 * step(0.5, fract(sX / bay))), band * 0.85);     // light box above the window
         diffuseColor.rgb *= c;`);
   };
-  m.customProgramCacheKey = () => 'shopfront';
+  m.customProgramCacheKey = () => 'shopfront2';
   return m;
 }

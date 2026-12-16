@@ -6,7 +6,7 @@ import { buildRain } from './city/rain';
 import { createPost } from './render/post';
 import { shadowTexture } from './sim/traffic';
 import { updateDrawDistance } from './util/instancing';
-import { envRef, shared } from './city/materials';
+import { setEnvironment, shared } from './city/materials';
 import { HALF, QUAY, RIVER, WALL } from './city/layout';
 
 const params = new URLSearchParams(location.search);
@@ -74,7 +74,8 @@ function neonEnvironment() {
   pm.dispose();
   return tex;
 }
-if (params.get('env') !== '0') scene.environment = envRef.tex = neonEnvironment();
+if (params.get('env') !== '0') scene.environment = neonEnvironment();
+setEnvironment(scene.environment);
 scene.environmentIntensity = 0.55;
 
 const hemi = new THREE.HemisphereLight(0x40507f, 0x0c0812, 0.65);

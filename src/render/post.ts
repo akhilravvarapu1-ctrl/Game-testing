@@ -16,11 +16,26 @@ const FS_VERT = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Positio
 class WetReflectionPass extends Pass {
   private quad: FullScreenQuad;
   private mat: THREE.ShaderMaterial;
+  private blurMat: THREE.ShaderMaterial;
+  // reflections are traced at half resolution and blurred, then blended in at full resolution
+  private rtA = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+  private rtB = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   constructor(private camera: THREE.PerspectiveCamera, uniforms: { uTime: { value: number } }) {
     super();
+    this.blurMat = new THREE.ShaderMaterial({
+      uniforms: { tIn: { value: null }, uDir: { value: new THREE.Vector2() } },
+      vertexShader: FS_VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tIn; uniform vec2 uDir; varying vec2 vUv;
+        void main() {
+          vec4 c = vec4(0.0); float ws = 0.0;
+          for (int i = -4; i <= 4; i++) { float w = exp(-float(i * i) / 9.0); c += texture2D(tIn, vUv + uDir * float(i)) * w; ws += w; }
+          gl_FragColor = c / ws;
+        }`,
+    });
     this.mat = new THREE.ShaderMaterial({
       uniforms: {
-        tColor: { value: null }, tDepth: { value: null },
+        tColor: { value: null }, tDepth: { value: null }, tRefl: { value: null }, uMode: { value: 0 },
         uProj: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() },
         uView: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
         uCamPos: { value: new THREE.Vector3() }, uTime: uniforms.uTime, uRes: { value: new THREE.Vector2() },
@@ -28,7 +43,7 @@ class WetReflectionPass extends Pass {
       },
       vertexShader: FS_VERT,
       fragmentShader: /* glsl */ `
-        uniform sampler2D tColor; uniform sampler2D tDepth;
+        uniform sampler2D tColor; uniform sampler2D tDepth; uniform sampler2D tRefl; uniform int uMode;
         uniform mat4 uProj; uniform mat4 uInvProj; uniform mat4 uView; uniform mat4 uCamWorld;
         uniform vec3 uCamPos; uniform float uTime; uniform vec2 uRes; uniform float uStrength; uniform int uDebug;
         varying vec2 vUv;
@@ -46,7 +61,7 @@ class WetReflectionPass extends Pass {
           vec3 wp = (uCamWorld * vec4(vp, 1.0)).xyz;
           vec3 nrm = normalize(cross(dFdx(wp), dFdy(wp)));
           bool ground = d < 1.0 && abs(nrm.y) > 0.94 && wp.y < 0.3 && wp.y > -6.5;
-          if (!ground) { gl_FragColor = base; return; }
+          if (!ground) { gl_FragColor = uMode == 0 ? vec4(0.0) : base; return; }
           bool water = wp.y < -2.0;
 
           // how wet: puddles mirror, open asphalt is glossy, water is water
@@ -54,6 +69,17 @@ class WetReflectionPass extends Pass {
           float puddle = 1.0 - smoothstep(0.38, 0.6, pud);
           float wet = water ? 1.0 : mix(0.42, 1.0, puddle);
           if (!water && wp.y > 0.08) wet *= 0.45;                 // sidewalks: wet concrete, duller
+          float dist = length(wp - uCamPos);
+          if (uMode == 1) {
+            // blend: wet asphalt and paving are darker than dry (water fills the pores), plus the blurred mirror
+            vec4 r = texture2D(tRefl, vUv);
+            float darken = water ? 0.0 : 0.38 * wet * (1.0 - smoothstep(60.0, 200.0, dist));
+            vec3 col = base.rgb * (1.0 - darken) * (1.0 - 0.45 * r.a) + r.rgb;
+            if (uDebug == 2) col = vec3(r.a * 4.0);
+            if (uDebug == 3) col = r.rgb / max(r.a, 1e-3);
+            gl_FragColor = vec4(col, base.a);
+            return;
+          }
 
           // rain ripples bend the mirror a little
           float t0 = uTime * 1.7;
@@ -76,7 +102,7 @@ class WetReflectionPass extends Pass {
           float sMax = 1.0;
           if (dp.x > 1e-5) sMax = min(sMax, (1.0 - p0.x) / dp.x); else if (dp.x < -1e-5) sMax = min(sMax, (-1.0 - p0.x) / dp.x);
           if (dp.y > 1e-5) sMax = min(sMax, (1.0 - p0.y) / dp.y); else if (dp.y < -1e-5) sMax = min(sMax, (-1.0 - p0.y) / dp.y);
-          float jitter = h21(gl_FragCoord.xy + fract(uTime) * 61.0);
+          float jitter = h21(gl_FragCoord.xy);                    // white noise: the blur afterwards smooths it
           vec2 hitUv = vec2(-1.0);
           float t = 0.0;
           float prevS = 0.0;
@@ -108,18 +134,17 @@ class WetReflectionPass extends Pass {
             }
             prevS = s;
           }
-          float dist = length(wp - uCamPos);
           vec3 refl = vec3(0.0);
           float found = 0.0;
           if (hitUv.x >= 0.0) {
             // vertical streaking: wet asphalt smears reflections towards the viewer
-            float rough = water ? 0.003 : mix(0.045, 0.004, puddle);
+            float rough = water ? 0.012 : mix(0.045, 0.006, puddle);
             float s = rough * clamp(t / max(dist, 1.0), 0.3, 2.5);
             float wsum = 0.0;
             for (int k = -4; k <= 4; k++) {
               float o = (float(k) + jitter - 0.5);
               float w = exp(-o * o / 8.0);
-              refl += texture2D(tColor, hitUv + vec2(o * s * 0.08, o * s)).rgb * w;
+              refl += texture2D(tColor, hitUv + vec2(o * s * (water ? 0.45 : 0.12), o * s)).rgb * w;
               wsum += w;
             }
             refl /= wsum;
@@ -133,19 +158,14 @@ class WetReflectionPass extends Pass {
           float cosv = max(dot(-V, vec3(0.0, 1.0, 0.0)), 0.0);
           float F = 0.03 + 0.97 * pow(1.0 - cosv, 5.0);
           float k = F * wet * found * uStrength * (water ? 1.0 - smoothstep(300.0, 700.0, dist) : 1.0 - smoothstep(90.0, 260.0, dist));
-          // wet asphalt and paving are darker than dry: water fills the pores and the light goes into the mirror
-          float darken = water ? 0.0 : 0.38 * wet * (1.0 - smoothstep(60.0, 200.0, dist));
-          vec3 col = base.rgb * (1.0 - darken) * (1.0 - 0.45 * k) + refl * k;
-          if (uDebug == 1) col = vec3(found, wet, F);
-          if (uDebug == 2) col = vec3(k * 4.0);
-          if (uDebug == 3) col = refl;
-          if (uDebug == 4) col = vec3(hitUv, 0.0);
-          gl_FragColor = vec4(col, base.a);
+          gl_FragColor = vec4(refl * k, k);
         }`,
     });
     this.quad = new FullScreenQuad(this.mat);
   }
   render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget) {
+    const hw = Math.max(1, readBuffer.width >> 1), hh = Math.max(1, readBuffer.height >> 1);
+    if (this.rtA.width !== hw || this.rtA.height !== hh) { this.rtA.setSize(hw, hh); this.rtB.setSize(hw, hh); }
     const u = this.mat.uniforms;
     u.tColor.value = readBuffer.texture;
     u.tDepth.value = readBuffer.depthTexture;
@@ -155,12 +175,32 @@ class WetReflectionPass extends Pass {
     u.uView.value.copy(this.camera.matrixWorldInverse);
     u.uCamWorld.value.copy(this.camera.matrixWorld);
     u.uCamPos.value.copy(this.camera.position);
-    u.uRes.value.set(readBuffer.width, readBuffer.height);
+    u.uRes.value.set(hw, hh);
+    // 1. trace at half resolution
+    u.uMode.value = 0;
+    u.tRefl.value = null;                               // never sample the target being drawn into (a feedback loop)
+    this.quad.material = this.mat;
+    renderer.setRenderTarget(this.rtA);
+    this.quad.render(renderer);
+    // 2. blur across, then down (more along the view: wet streets streak reflections vertically)
+    this.quad.material = this.blurMat;
+    this.blurMat.uniforms.tIn.value = this.rtA.texture;
+    this.blurMat.uniforms.uDir.value.set(1 / hw, 0);
+    renderer.setRenderTarget(this.rtB);
+    this.quad.render(renderer);
+    this.blurMat.uniforms.tIn.value = this.rtB.texture;
+    this.blurMat.uniforms.uDir.value.set(0, 1.6 / hh);
+    renderer.setRenderTarget(this.rtA);
+    this.quad.render(renderer);
+    // 3. blend at full resolution
+    u.uMode.value = 1;
+    u.tRefl.value = this.rtA.texture;
+    this.quad.material = this.mat;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.quad.render(renderer);
   }
   setDebug(m: number) { this.mat.uniforms.uDebug.value = m; }
-  dispose() { this.mat.dispose(); this.quad.dispose(); }
+  dispose() { this.mat.dispose(); this.blurMat.dispose(); this.quad.dispose(); this.rtA.dispose(); this.rtB.dispose(); }
 }
 
 /** Camera finish in display space: slight lens fringing at the edges, vignette and film grain. */
