@@ -1,0 +1,387 @@
+import * as THREE from 'three';
+import { MapControls } from 'three/addons/controls/MapControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { buildCity } from './city';
+import { buildRain } from './city/rain';
+import { updateDrawDistance } from './util/instancing';
+import { shared } from './city/materials';
+import { HALF, QUAY, RIVER, WALL } from './city/layout';
+
+const params = new URLSearchParams(location.search);
+const W = Number(params.get('w')) || window.innerWidth;
+const H = Number(params.get('h')) || window.innerHeight;
+
+// ---------------------------------------------------------------- renderer + scene
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: params.has('w') });
+renderer.info.autoReset = false;
+renderer.setPixelRatio(params.has('dpr') ? Number(params.get('dpr')) : params.has('w') ? 1 : Math.min(window.devicePixelRatio, 1.5));
+renderer.setSize(W, H);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const FOG = new THREE.Color(0x1a1526);
+scene.background = new THREE.Color(0x05060c);
+scene.fog = new THREE.FogExp2(FOG, 0.0024);
+
+/** Night sky: low rain clouds lit from below by the city (magenta-orange near the horizon). */
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(1200, 32, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { uTime: { value: 0 }, uHorizon: { value: FOG } },
+    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`,
+    fragmentShader: `varying vec3 vDir; uniform float uTime; uniform vec3 uHorizon;
+      float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
+      void main(){
+        float y = max(vDir.y, 0.0);
+        vec2 q = vDir.xz / (y + 0.12) * 1.6 + vec2(uTime * 0.01, 0.0);
+        float c = n(q) * 0.6 + n(q * 2.7) * 0.3 + n(q * 7.0) * 0.1;
+        vec3 zen = vec3(0.012, 0.013, 0.03);
+        vec3 col = mix(uHorizon * 1.25, zen, smoothstep(0.0, 0.45, y));
+        col += vec3(0.09, 0.05, 0.10) * smoothstep(0.35, 0.85, c) * (1.0 - smoothstep(0.05, 0.6, y));
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  }),
+);
+sky.renderOrder = -1;
+sky.frustumCulled = false;
+scene.add(sky);
+
+/** A tiny neon "room" rendered once into an environment map: gives wet roads and glass colourful reflections. */
+function neonEnvironment() {
+  const env = new THREE.Scene();
+  env.background = new THREE.Color(0x06070f);
+  const box = new THREE.Mesh(new THREE.BoxGeometry(100, 40, 100), new THREE.MeshBasicMaterial({ color: 0x030308, side: THREE.BackSide }));
+  box.position.y = 15;
+  env.add(box);
+  const strips: [number, number, number, number, number][] = [
+    [0xff2f9a, -40, 6, -30, 3], [0x2ff3ff, 40, 7, 20, 3], [0xffa53a, -10, 4, 45, 2], [0x8c6bff, 30, 9, -45, 2.5],
+    [0xff2f9a, 45, 4, -10, 2], [0x2ff3ff, -45, 8, 25, 2], [0xffb050, 0, 3, -45, 1.5], [0xffb050, 0, 3, 45, 1.5],
+  ];
+  for (const [c, x, y, z, s] of strips) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(12 * s, 2 * s, 12 * s), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(1.6) }));
+    m.position.set(x, y, z);
+    env.add(m);
+  }
+  const pm = new THREE.PMREMGenerator(renderer);
+  const tex = pm.fromScene(env, 0.03).texture;
+  pm.dispose();
+  return tex;
+}
+scene.environment = neonEnvironment();
+scene.environmentIntensity = 0.55;
+
+const hemi = new THREE.HemisphereLight(0x40507f, 0x0c0812, 0.65);
+scene.add(hemi);
+const moon = new THREE.DirectionalLight(0x8a9ad0, 0.35);
+moon.position.set(-400, 600, -300);
+scene.add(moon);
+
+// ---------------------------------------------------------------- city
+const city = buildCity(scene, { cars: Number(params.get('cars')) || 1400 });
+(window as any).__cityStats = city.stats;
+const rain = buildRain();
+if (params.get('rain') !== '0') scene.add(rain.object);
+
+// ---------------------------------------------------------------- cameras + views
+const camera = new THREE.PerspectiveCamera(62, W / H, 0.3, 1500); // fog hides everything beyond ~1 km
+const controls = new MapControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.6;
+
+interface View { pos: [number, number, number]; target: [number, number, number]; fov?: number; label: string }
+const VIEWS: Record<string, View> = {
+  market: { label: 'Lantern Market', pos: [-950.6, 1.75, -12], target: [-949.5, 4.6, -140], fov: 62 },
+  spire: { label: 'Spire Row', pos: [-151.2, 1.8, -228], target: [-150, 26, -520], fov: 64 },
+  bridge: { label: 'Arch bridge + waterfall', pos: [563.8, 2.0, -1302], target: [607, 19.5, -1440], fov: 68 },
+  harbor: { label: 'Harbor Works', pos: [1290, 30, 420], target: [1420, 10, 260], fov: 60 },
+  overview: { label: 'Overview', pos: [-700, 420, 900], target: [100, 0, -300], fov: 55 },
+};
+
+const mapCam = new THREE.OrthographicCamera(-1620, 1620, 1620, -1620, 10, 4000);
+mapCam.up.set(0, 0, -1);
+mapCam.position.set(0, 2000, -60);
+mapCam.lookAt(0, 0, -60);
+mapCam.updateMatrixWorld();
+let mapMode = false;
+
+function setView(name: string) {
+  const v = VIEWS[name];
+  mapMode = name === 'map';
+  document.querySelectorAll('.map-label, #map-svg').forEach((e) => e.remove());
+  if (mapMode) {
+    setMapLook(true);
+    drawMapOverlay();
+    return;
+  }
+  setMapLook(false);
+  camera.position.set(...v.pos);
+  camera.fov = v.fov ?? 62;
+  camera.updateProjectionMatrix();
+  controls.target.set(...v.target);
+  camera.lookAt(...v.target);
+  controls.update();
+}
+
+const mapAmbient = new THREE.AmbientLight(0x9aa6c8, 0);
+scene.add(mapAmbient);
+function setMapLook(on: boolean) {
+  scene.fog = on ? null : new THREE.FogExp2(FOG, 0.0024);
+  hemi.intensity = on ? 3.2 : 0.65;
+  moon.intensity = on ? 2.2 : 0.35;
+  mapAmbient.intensity = on ? 2.4 : 0;
+  renderer.toneMappingExposure = on ? 1.5 : 1.05;
+  rain.object.visible = !on;
+  sky.visible = !on;
+  city.traffic.visibleRadius = on ? 5000 : 450;
+  city.people.visibleRadius = on ? 0 : 220;
+  bloom.strength = on ? 0.35 : 0.55;
+}
+
+// ---------------------------------------------------------------- post-processing
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(renderer.getPixelRatio());
+composer.setSize(W, H);
+const renderPass = new RenderPass(scene, camera);
+composer.addPass(renderPass);
+const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.55, 0.35, 0.92);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+let useBloom = params.get('bloom') !== '0';
+
+// ---------------------------------------------------------------- the Halo GT, parked/driving in each street view
+const loader = new GLTFLoader();
+const carReady = new Promise<void>((resolve) => {
+  loader.load('./cars/halo_gt.glb', (g) => {
+    const spots: [number, number, number][] = [
+      [-946.8, -27, 0],             // market: kerbside, facing north (-z)
+      [-147.6, -246, 0],            // spire: right-hand lane, facing north
+      [588, -1348.2, -Math.PI / 2], // bridge: eastbound on the arch bridge
+    ];
+    for (const [x, z, rot] of spots) {
+      const c = g.scene.clone(true);
+      c.position.set(x, 0, z);
+      c.rotation.y = rot;
+      scene.add(c);
+    }
+    resolve();
+  }, undefined, (e) => { console.error('car load failed', e); resolve(); });
+});
+
+// ---------------------------------------------------------------- map overlay (district outlines + labels)
+function project(x: number, z: number) {
+  const v = new THREE.Vector3(x, 0, z).project(mapCam);
+  return [(v.x * 0.5 + 0.5) * W, (-v.y * 0.5 + 0.5) * H];
+}
+function drawMapOverlay() {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.id = 'map-svg';
+  svg.setAttribute('width', String(W));
+  svg.setAttribute('height', String(H));
+  svg.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+  const poly = (pts: [number, number][], color: string) => {
+    const p = document.createElementNS(svgNS, 'polygon');
+    p.setAttribute('points', pts.map(([x, z]) => project(x, z).join(',')).join(' '));
+    p.setAttribute('fill', color + '1f');
+    p.setAttribute('stroke', color);
+    p.setAttribute('stroke-width', '3');
+    p.setAttribute('stroke-dasharray', '10 6');
+    svg.appendChild(p);
+  };
+  poly([[-WALL, -WALL], [-450, -WALL], [-450, 1350], [-450, QUAY], [-WALL, QUAY]], '#ff4fb8');
+  poly([[-450, -WALL], [450, -WALL], [450, 1050], [-450, 1050]], '#4ff0ff');
+  poly([[750, -WALL], [QUAY, -WALL], [QUAY, QUAY], [750, QUAY]], '#ffae3a');
+  poly([[-450, 1050], [450, 1050], [450, QUAY], [-450, QUAY]], '#ffae3a');
+  // where the three street-level pictures are taken from
+  ['market', 'spire', 'bridge'].forEach((name, i) => {
+    const v = VIEWS[name];
+    const [px, py] = project(v.pos[0], v.pos[2]);
+    const [tx, ty] = project(v.target[0], v.target[2]);
+    const len = Math.hypot(tx - px, ty - py);
+    const ux = (tx - px) / len, uy = (ty - py) / len;
+    const g = document.createElementNS(svgNS, 'g');
+    const L = 46, wdt = 22;
+    g.innerHTML = `<polygon points="${px},${py} ${px + ux * L - uy * wdt},${py + uy * L + ux * wdt} ${px + ux * L + uy * wdt},${py + uy * L - ux * wdt}" fill="#ffffff40" stroke="#fff" stroke-width="1.5"/>
+      <circle cx="${px}" cy="${py}" r="11" fill="#fff"/><text x="${px}" y="${py + 5}" font-size="14" font-weight="700" text-anchor="middle" font-family="system-ui" fill="#111">${i + 1}</text>`;
+    svg.appendChild(g);
+  });
+  // scale bar: 500 m
+  const [ax, ay] = project(-1450, 1540), [bx] = project(-950, 1540);
+  const bar = document.createElementNS(svgNS, 'g');
+  bar.innerHTML = `<rect x="${ax}" y="${ay - 4}" width="${bx - ax}" height="8" fill="#fff"/>
+    <text x="${(ax + bx) / 2}" y="${ay - 12}" fill="#fff" font-size="15" text-anchor="middle" font-family="system-ui">500 m</text>
+    <text x="${project(1500, -1560)[0]}" y="${project(1500, -1560)[1]}" fill="#fff" font-size="20" text-anchor="middle" font-family="system-ui">N ↑</text>`;
+  svg.appendChild(bar);
+  document.body.appendChild(svg);
+  const label = (x: number, z: number, text: string, sub: string, color: string) => {
+    const d = document.createElement('div');
+    d.className = 'map-label';
+    const [px, py] = project(x, z);
+    d.style.left = `${px}px`;
+    d.style.top = `${py}px`;
+    d.style.color = color;
+    d.innerHTML = `${text}<small>${sub}</small>`;
+    document.body.appendChild(d);
+  };
+  label(-930, 260, 'LANTERN MARKET', 'old quarter · 100 m blocks · signs & lanterns', '#ff8fd4');
+  label(0, -360, 'SPIRE ROW', 'towers · 150 m grid · boulevards', '#8ff6ff');
+  label(1100, 700, 'HARBOR WORKS', 'docks · cranes · containers', '#ffc77a');
+  label(RIVER.x, -1530, 'WATERFALL', '', '#bfefff');
+  label(RIVER.x - 175, -1348, 'ARCH BRIDGE →', '', '#bfefff');
+  label(RIVER.x, 200, 'RIVER', '', '#bfefff');
+  label(-1140, -1545, 'CLIFF', 'and floodwall around the basin', '#aab');
+  label(1560, -200, 'SEA', '', '#9cf');
+  void HALF;
+}
+
+// ---------------------------------------------------------------- HUD + views UI
+const hud = document.getElementById('hud')!;
+if (params.get('hud') === '0' || (params.has('w') && params.get('hud') !== '1')) hud.style.display = 'none';
+const views = document.getElementById('views')!;
+if (params.get('ui') === '0') views.style.display = 'none';
+for (const name of ['market', 'spire', 'bridge', 'harbor', 'overview', 'map']) {
+  const b = document.createElement('button');
+  b.textContent = name === 'map' ? 'Map' : VIEWS[name].label;
+  b.onclick = () => setView(name);
+  views.appendChild(b);
+}
+const bt = document.createElement('button');
+bt.textContent = 'Bloom on/off';
+bt.onclick = () => (useBloom = !useBloom);
+views.appendChild(bt);
+
+// ---------------------------------------------------------------- loop
+const clock = new THREE.Clock();
+let simTime = Number(params.get('t')) || 30;
+let fpsAvg = 60, frameMs = 16, simMs = 0;
+
+function frame(dt: number) {
+  simTime += dt;
+  shared.uTime.value = simTime;
+  const t0 = performance.now();
+  const camPos = mapMode ? new THREE.Vector3(0, 0, 0) : camera.position;
+  city.update(dt, simTime, camPos);
+  updateDrawDistance(camera.position, !mapMode);
+  rain.update(camera.position);
+  sky.position.copy(mapMode ? mapCam.position : camera.position);
+  (sky.material as THREE.ShaderMaterial).uniforms.uTime.value = simTime;
+  simMs = simMs * 0.9 + (performance.now() - t0) * 0.1;
+  const cam = mapMode ? mapCam : camera;
+  renderPass.camera = cam;
+  renderer.info.reset();
+  if (useBloom) composer.render();
+  else renderer.render(scene, cam);
+}
+
+function updateHud() {
+  const info = renderer.info.render;
+  const s = city.stats;
+  hud.textContent =
+    `FPS ${fpsAvg.toFixed(0)}  (${frameMs.toFixed(1)} ms)\n` +
+    `draw calls ${info.calls}   triangles ${(info.triangles / 1000).toFixed(0)}k\n` +
+    `sim ${simMs.toFixed(2)} ms   cars ${city.traffic.visible}/${s.cars}   people ${city.people.visible}/${s.people}\n` +
+    `buildings ${s.buildings}   signs ${s.signs}   lamps ${s.lamps}   trees ${s.trees}`;
+}
+
+let last = performance.now();
+function loop() {
+  const now = performance.now();
+  const dt = Math.min(0.1, (now - last) / 1000);
+  frameMs = frameMs * 0.92 + (now - last) * 0.08;
+  fpsAvg = 1000 / frameMs;
+  last = now;
+  if (!mapMode) controls.update();
+  frame(dt);
+  updateHud();
+  requestAnimationFrame(loop);
+}
+
+/** Benchmark hook for automated runs: renders n frames back to back and waits for the GPU each time. */
+(window as any).__bench = (n = 60, dt = 1 / 60) => {
+  const gl = renderer.getContext();
+  const px = new Uint8Array(4);
+  const times: number[] = [];
+  let calls = 0, tris = 0, sim = 0, cpu = 0;
+  for (let i = 0; i < n; i++) {
+    const t0 = performance.now();
+    simTime += dt;
+    shared.uTime.value = simTime;
+    const s0 = performance.now();
+    city.update(dt, simTime, mapMode ? new THREE.Vector3() : camera.position);
+    updateDrawDistance(camera.position, !mapMode);
+    rain.update(camera.position);
+    sky.position.copy(camera.position);
+    sim += performance.now() - s0;
+    renderPass.camera = mapMode ? mapCam : camera;
+    renderer.info.reset();
+    if (useBloom) composer.render(); else renderer.render(scene, mapMode ? mapCam : camera);
+    cpu += performance.now() - t0;          // JS + WebGL command submission, before waiting for the GPU
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // forces the GPU to finish the frame
+    times.push(performance.now() - t0);
+    calls = renderer.info.render.calls;
+    tris = renderer.info.render.triangles;
+  }
+  times.sort((a, b) => a - b);
+  const avg = times.reduce((a, b) => a + b, 0) / n;
+  return { fps: 1000 / avg, avgMs: avg, medianMs: times[Math.floor(n / 2)], worstMs: times[n - 1], simMs: sim / n, cpuMs: cpu / n, calls, tris };
+};
+/** Real-time benchmark: runs the normal animation loop for `seconds` and counts presented frames. */
+(window as any).__rafBench = (seconds = 6) => new Promise((resolve) => {
+  let frames = 0;
+  const t0 = performance.now();
+  let prev = t0;
+  const tick = () => {
+    const now = performance.now();
+    frame(Math.min(0.1, (now - prev) / 1000));
+    prev = now;
+    frames++;
+    if (now - t0 < seconds * 1000) requestAnimationFrame(tick);
+    else resolve({ fps: frames / ((now - t0) / 1000), frames, calls: renderer.info.render.calls, tris: renderer.info.render.triangles });
+  };
+  requestAnimationFrame(tick);
+});
+(window as any).__setView = setView;
+(window as any).__dbg = { scene, camera, THREE };
+(window as any).__pick = (sx: number, sy: number) => {
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(new THREE.Vector2(sx, sy), camera);
+  return rc.intersectObjects(scene.children, true).slice(0, 4).map((h) => `${h.object.name || h.object.type}#${h.instanceId ?? ''} d=${h.distance.toFixed(1)} p=${h.point.toArray().map((v) => v.toFixed(1))}`);
+};
+(window as any).__setBloom = (on: boolean) => (useBloom = on);
+(window as any).__warm = (seconds = 30) => {
+  // run the simulation forward so traffic spreads out and queues at lights
+  for (let i = 0; i < seconds * 10; i++) {
+    simTime += 0.1;
+    city.update(0.1, simTime, camera.position);
+  }
+};
+
+if (params.get('cam')) {
+  const c = params.get('cam')!.split(',').map(Number);
+  VIEWS.custom = { label: 'custom', pos: [c[0], c[1], c[2]], target: [c[3], c[4], c[5]], fov: c[6] || 62 };
+}
+setView(params.get('cam') ? 'custom' : params.get('view') ?? 'market');
+document.getElementById('loading')!.remove();
+carReady.then(() => {
+  (window as any).__ready = true;
+});
+if (params.get('loop') !== '0') loop();
+else frame(1 / 60);
+
+window.addEventListener('resize', () => {
+  if (params.has('w')) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+});

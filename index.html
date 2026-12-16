@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Neon Rain City</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05060d; overflow: hidden; font-family: system-ui, sans-serif; }
+  canvas { display: block; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #bfefff; font: 12px/1.4 ui-monospace, monospace;
+         background: rgba(5,6,13,.65); padding: 8px 10px; border-radius: 6px; pointer-events: none; white-space: pre; }
+  #views { position: fixed; top: 10px; right: 10px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 60vw; }
+  #views button { background: rgba(10,12,24,.8); color: #e8f6ff; border: 1px solid #2c8fa8; border-radius: 4px;
+                  padding: 5px 9px; font: 12px system-ui, sans-serif; cursor: pointer; }
+  #views button:hover { border-color: #ff3fa4; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #8fe9ff; font: 14px system-ui, sans-serif; }
+  .map-label { position: fixed; color: #fff; font: 600 15px system-ui, sans-serif; letter-spacing: .08em;
+               text-shadow: 0 0 6px #000, 0 0 2px #000; transform: translate(-50%, -50%); pointer-events: none; white-space: nowrap; }
+  .map-label small { display: block; font-weight: 400; font-size: 11px; letter-spacing: 0; opacity: .85; text-align: center; }
+</style>
+</head>
+<body>
+<div id="loading">Building the city…</div>
+<div id="hud"></div>
+<div id="views"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
