@@ -9,6 +9,9 @@ import { updateDrawDistance } from './util/instancing';
 import { setEnvironment, shared } from './city/materials';
 import { HALF, QUAY, RIVER, WALL } from './city/layout';
 import { DriveGame } from './drive/game';
+import { Weather, weatherU } from './render/weather';
+import { buildSky } from './render/sky';
+import { Quality, type Tier } from './render/quality';
 
 const params = new URLSearchParams(location.search);
 /** Driving is the default; ?view=, ?cam= or ?mode=view open the free-camera city viewer instead. */
@@ -19,7 +22,11 @@ const H = Number(params.get('h')) || window.innerHeight;
 // ---------------------------------------------------------------- renderer + scene
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: params.has('w') });
 renderer.info.autoReset = false;
-renderer.setPixelRatio(params.has('dpr') ? Number(params.get('dpr')) : params.has('w') ? 1 : Math.min(window.devicePixelRatio, 1.5));
+/** The screen's own pixel ratio (capped); quality tiers draw the 3D scene at a fraction of it. */
+const BASE_PR = params.has('dpr') ? Number(params.get('dpr')) : params.has('w') ? 1 : Math.min(window.devicePixelRatio, 1.5);
+/** Automated runs (?w=) fix the quality so pictures and timings compare; players get Auto. */
+const quality = new Quality(params.get('q') ?? (params.has('w') ? 'ultra' : 'auto'));
+renderer.setPixelRatio(BASE_PR * quality.current.scale);
 renderer.setSize(W, H);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
@@ -30,30 +37,14 @@ const FOG = new THREE.Color(0x1a1526);
 scene.background = new THREE.Color(0x05060c);
 scene.fog = new THREE.FogExp2(FOG, 0.0024);
 
-/** Night sky: low rain clouds lit from below by the city (magenta-orange near the horizon). */
-const sky = new THREE.Mesh(
-  new THREE.SphereGeometry(1200, 32, 16),
-  new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: { uTime: { value: 0 }, uHorizon: { value: FOG } },
-    vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`,
-    fragmentShader: `varying vec3 vDir; uniform float uTime; uniform vec3 uHorizon;
-      float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
-        return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
-      void main(){
-        float y = max(vDir.y, 0.0);
-        vec2 q = vDir.xz / (y + 0.12) * 1.6 + vec2(uTime * 0.01, 0.0);
-        float c = n(q) * 0.6 + n(q * 2.7) * 0.3 + n(q * 7.0) * 0.1;
-        vec3 zen = vec3(0.012, 0.013, 0.03);
-        vec3 col = mix(uHorizon * 1.25, zen, smoothstep(0.0, 0.45, y));
-        col += vec3(0.09, 0.05, 0.10) * smoothstep(0.35, 0.85, c) * (1.0 - smoothstep(0.05, 0.6, y));
-        gl_FragColor = vec4(col, 1.0);
-      }`,
-  }),
-);
-sky.renderOrder = -1;
-sky.frustumCulled = false;
+/** Weather and the sky's slow cycle: rain from drizzle to downpour, wet streets, lightning. */
+const weather = new Weather();
+weather.update(0, Number(params.get('t')) || 30);
+const fog = new THREE.FogExp2(FOG, 0.0018);
+scene.fog = fog;
+/** Night sky: moving rain clouds lit from below by the city, stars and moon in the gaps, lightning. */
+const skyDome = buildSky(shared.uTime);
+const sky = skyDome.object;
 scene.add(sky);
 
 /** A tiny neon "room" rendered once into an environment map: gives wet roads and glass colourful reflections. */
@@ -136,7 +127,7 @@ function setView(name: string) {
 const mapAmbient = new THREE.AmbientLight(0x9aa6c8, 0);
 scene.add(mapAmbient);
 function setMapLook(on: boolean) {
-  scene.fog = on ? null : new THREE.FogExp2(FOG, 0.0024);
+  scene.fog = on ? null : fog;
   hemi.intensity = on ? 3.2 : 0.65;
   moon.intensity = on ? 2.2 : 0.35;
   mapAmbient.intensity = on ? 2.4 : 0;
@@ -145,17 +136,52 @@ function setMapLook(on: boolean) {
   sky.visible = !on;
   city.traffic.visibleRadius = on ? 5000 : 450;
   city.people.visibleRadius = on ? 0 : 220;
-  bloom.strength = on ? 0.35 : 0.6;
+  bloom.strength = on ? 0.35 : 0.75;
 }
 function applyPostToggles() {
   bloom.enabled = useBloom;
-  wet.enabled = useFx && !mapMode;
+  wet.enabled = useFx && !mapMode && quality.current.ssr > 0;
+  atmos.enabled = useFx && !mapMode;
+  lens.enabled = useFx && !mapMode;
+  lens.bloomOn = useBloom;
   finish.enabled = useFx && !mapMode;
+}
+/** Apply a quality tier: resolution, edge smoothing and which effects run. */
+function applyQuality(t: Tier) {
+  const pr = BASE_PR * t.scale;
+  renderer.setPixelRatio(pr);
+  renderer.setSize(W, H);
+  renderPass.samples = t.samples;
+  composer.setPixelRatio(pr);
+  composer.setSize(W, H);
+  atmos.ao = t.ao;
+  wet.setSteps(Math.max(1, t.ssr));
+  lens.streaks = t.streaks;
+}
+/** Everything that follows the weather each frame: fog, light, sky, sound. */
+function updateWeather(dt: number) {
+  weather.update(dt, simTime);
+  const r = weather.rain;
+  fog.color.copy(weatherU.uSkyHorizon.value).multiplyScalar(0.9);
+  fog.density = 0.0014 + 0.0016 * r;
+  (scene.background as THREE.Color).copy(weatherU.uSkyZenith.value);
+  hemi.intensity = mapMode ? 3.2 : 0.62 + weather.flash * 2.2;
+  moon.intensity = mapMode ? 2.2 : 0.35 * (1 - 0.6 * r) + weather.flash * 1.5;
+  bloom.radius = 0.55 + 0.25 * r;            // light spreads further through heavy rain
+  if (!mapMode) bloom.strength = 0.7 + 0.2 * r;
+  atmos.update(dt);
+  game?.audio.setRain(r);
 }
 
 // ---------------------------------------------------------------- post-processing
-const post = createPost(renderer, scene, camera, shared, { width: W, height: H, pixelRatio: renderer.getPixelRatio() });
-const { composer, renderPass, bloom, wet, finish } = post;
+const post = createPost(renderer, scene, camera, shared, { width: W, height: H, pixelRatio: renderer.getPixelRatio(), samples: quality.current.samples });
+const { composer, renderPass, bloom, wet, atmos, lens, finish } = post;
+applyQuality(quality.current);
+quality.onChange = (t) => applyQuality(t);
+weather.onThunder = (delay, strength) => {
+  skyDome.strike();
+  setTimeout(() => game?.audio.thunder(strength), delay * 1000);
+};
 let useBloom = params.get('bloom') !== '0';
 let useFx = params.get('fx') !== '0';
 
@@ -293,7 +319,16 @@ function setDriving(on: boolean) {
   }
   applyUi();
 }
-window.addEventListener('keydown', (e) => { if (e.code === 'KeyF' && game) setDriving(!driving); });
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'KeyF' && game) setDriving(!driving);
+  const now = performance.now() / 1000;
+  if (e.code === 'KeyY') {
+    const m = weather.cycleMode();
+    game?.hud.say(m === 'auto' ? 'RAIN · CHANGING' : m === 'light' ? 'RAIN · LIGHT' : 'RAIN · HEAVY', now);
+  }
+  if (e.code === 'KeyQ') game?.hud.say(`QUALITY · ${quality.cycle()}`, now);
+});
 applyUi();
 for (const name of ['market', 'spire', 'bridge', 'harbor', 'overview', 'map']) {
   const b = document.createElement('button');
@@ -318,15 +353,35 @@ function frame(dt: number) {
   const camPos = mapMode ? new THREE.Vector3(0, 0, 0) : camera.position;
   city.update(dt, simTime, camPos);
   updateDrawDistance(camera.position, !mapMode);
-  rain.update(camera.position);
+  updateWeather(dt);
+  rain.update(camera.position, quality.current.rain, dt);
   sky.position.copy(mapMode ? mapCam.position : camera.position);
-  (sky.material as THREE.ShaderMaterial).uniforms.uTime.value = simTime;
+  updateLens(dt);
   simMs = simMs * 0.9 + (performance.now() - t0) * 0.1;
   const cam = mapMode ? mapCam : camera;
   renderPass.camera = cam;
   renderer.info.reset();
   applyPostToggles();
   composer.render();
+}
+
+/** Speed blur: none below 70 km/h, full by 220 km/h; only while driving. */
+function updateLens(dt: number) {
+  lens.frameDt = dt;
+  const kmh = game && driving ? Math.abs(game.v.speed) * 3.6 : 0;
+  lens.motion = THREE.MathUtils.smoothstep(kmh, 70, 220);
+  lens.car = game && driving ? game.car.root : null;
+}
+
+let perfT = 0;
+function updatePerf(realDt: number) {
+  quality.update(realDt);
+  perfT -= realDt;
+  if (!game || perfT > 0) return;
+  perfT = 0.25;
+  const m = weather.mode === 'auto' ? '' : ` ${weather.mode}`;
+  game.hud.perf.textContent = `${Math.round(quality.fps)} FPS · ${quality.label}\nRAIN ${Math.round(weather.rain * 100)}%${m}`;
+  game.hud.perf.style.display = params.has('w') && params.get('perf') !== '1' ? 'none' : '';
 }
 
 function updateHud() {
@@ -342,13 +397,15 @@ function updateHud() {
 let last = performance.now();
 function loop() {
   const now = performance.now();
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const realDt = (now - last) / 1000;
+  const dt = Math.min(0.1, realDt);
   frameMs = frameMs * 0.92 + (now - last) * 0.08;
   fpsAvg = 1000 / frameMs;
   last = now;
   if (game && driving) game.update(dt, simTime + dt);
   else if (!mapMode) controls.update();
   frame(dt);
+  updatePerf(realDt);
   updateHud();
   requestAnimationFrame(loop);
 }
@@ -366,8 +423,10 @@ function loop() {
     const s0 = performance.now();
     city.update(dt, simTime, mapMode ? new THREE.Vector3() : camera.position);
     updateDrawDistance(camera.position, !mapMode);
-    rain.update(camera.position);
+    updateWeather(dt);
+    rain.update(camera.position, quality.current.rain, dt);
     sky.position.copy(camera.position);
+    updateLens(dt);
     sim += performance.now() - s0;
     renderPass.camera = mapMode ? mapCam : camera;
     renderer.info.reset();
@@ -407,6 +466,9 @@ function loop() {
 };
 (window as any).__setBloom = (on: boolean) => (useBloom = on);
 (window as any).__setFx = (on: boolean) => (useFx = on);
+(window as any).__weather = weather;
+(window as any).__quality = quality;
+(window as any).__post = post;
 (window as any).__ssrDebug = (m: number) => post.wet.setDebug(m);
 (window as any).__warm = (seconds = 30) => {
   // run the simulation forward so traffic spreads out and queues at lights

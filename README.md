@@ -28,6 +28,8 @@ URL options: `?view=market|spire|bridge|harbor|overview|map` or `?cam=x,y,z,tx,t
 | R | put the car back on the nearest lane |
 | T | drift assist on / off |
 | M | sound on / off |
+| Y | rain: changing on its own · light · heavy |
+| Q | picture quality: Auto · Ultra · High · Medium · Low |
 | H | show / hide the key list |
 | F | free camera (city viewer) and back |
 
@@ -72,7 +74,7 @@ A gamepad works too: left stick steers, right trigger is throttle, left trigger 
 
 | What | How |
 | --- | --- |
-| Smooth edges | The scene renders into a 4× multisampled HDR target, so edges are anti-aliased; tone mapping and bloom run on the full range. Building corners and roof edges are truly rounded (0.1–0.5 m): each vertex stores a metric offset that the vertex shader adds after undoing the instance's stretch, so the rounding stays the same size on every building. Curbs have a bevelled top edge |
+| Smooth edges | The scene renders into a multisampled HDR target (4× on Ultra and High), so edges are anti-aliased; tone mapping and bloom run on the full range. Building corners and roof edges are truly rounded (0.1–0.5 m): each vertex stores a metric offset that the vertex shader adds after undoing the instance's stretch, so the rounding stays the same size on every building. Curbs have a bevelled top edge |
 | Wet streets | A screen-space pass finds flat ground and water, mirrors the view ray and marches it through the depth buffer at half resolution, then blurs the result. Hits are reflected with Fresnel, smeared vertically like light on wet asphalt, rippled by rain and strongest in noise-shaped puddles. Wet ground is darkened; rays that leave the screen reflect the night sky |
 | Windows | Clear glass into real rooms (`src/city/interior.ts`). The view ray is traced inside a box-shaped room in the shader: planked or carpeted floors, ceilings with lamps or light panels, back walls with pictures, doorways and shelves, soft dark corners, all lit by the room's light. Furniture stands on layers in between, so the room has depth that shifts with the camera: sofas, tables, bookshelves, floor lamps and people at home; rows of desks with glowing monitors in open-plan offices; clothing rails and shelves in shops and lobbies; pallet racks in warehouses. The glass lets most of it through and reflects a little of the street (sky, the buildings opposite and their lit windows), more at grazing angles. Windows are recessed, with curtains, blinds, mullions and the odd flickering TV |
 | Walls | Fine noise, grime streaks under sills, slab lines, dirt in the corners, a darker wet base and uneven light from the street |
@@ -82,5 +84,39 @@ A gamepad works too: left stick steers, right trigger is throttle, left trigger 
 | Street furniture | Trees with noisy leaf clusters lit from below by the lamps, paper lanterns on sagging wires, soft light cones under the lamps in the rain |
 | Waterfall | Streaks that stretch as the water speeds up, ragged edges, rock ribs that split it into strands, spray and floodlights |
 | Camera | Slight lens fringing at the edges, vignette and film grain |
+
+## Weather, sky and the big-budget look (`src/render`)
+
+| What | How |
+| --- | --- |
+| Rain that changes (`weather.ts`, `city/rain.ts`) | The rain drifts between drizzle and downpour over a few minutes on its own (Y fixes it to light or heavy). 32,000 GPU streaks: more of them, longer, faster and more slanted as it gets heavier, falling with a wind that is integrated over time so changes never make the rain jump. In heavy rain, lightning flickers through the clouds every 10–25 s, lights up the street, and thunder rolls in a moment later |
+| Wet roads | How wet the streets are follows the rain slowly: puddles spread as it pours and shrink as it eases. The road mirrors the neon signs, shop windows, lanterns, headlights and the car's tail lights, stretched into streaks the way wet asphalt does it. Close to the camera, raindrops land in the puddles as small rings that bend the reflections and sparkle where light falls on them |
+| Fog between the buildings | Height fog worked out along every view ray from the depth buffer: thick at street level, thin higher up, thicker in heavy rain, drifting in banks with the wind. It is lit by what is around it (a heavily blurred copy of the frame), so neon colours the mist near the signs |
+| Moving clouds, changing sky (`sky.ts`) | Two layers of clouds drift with the wind and cover more of the sky as the rain grows; their bellies glow with the city's light. Stars and the moon show in the gaps. Over a 10-minute cycle the sky moves from late dusk (warm band, orange-magenta glow) to midnight (violet, pink glow) to the deep blue before dawn (cyan glow); fog and ambient light follow it |
+| Glow on every light | Bloom on the full HDR range picks up every sign, window, lamp, lantern, head- and tail light; it spreads further in heavy rain. Thin horizontal streaks run through the brightest lights, and rain shows as falling bright streaks only where it passes through light |
+| Soft shadows | Ambient occlusion from the depth buffer at half resolution, blurred: soft contact shadows under cars and people, along curbs, in doorways and the corners of walls. Lights are never darkened by it. The cars also keep their soft blob shadows |
+| Speed blur | Above 70 km/h the frame is blurred along the way each point moved on screen since the last frame (from depth and the camera's previous position), up to a slight smear at 220 km/h. The player's car itself stays sharp; the blur length does not depend on the frame rate |
+
+### Keeping the frame rate up (`quality.ts`)
+
+The game starts on **Auto**: it watches the frame time, and below 52 FPS for 1.5 s it steps down a tier; after six seconds at a full 58+ FPS it tries one tier up (but not a tier it had to leave in the last minute). Q picks a tier by hand; the top-left readout shows the live FPS, the tier and the rain.
+
+| Tier | Resolution | Edge smoothing | Soft shadows | Reflection steps | Light streaks | Rain drawn |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ultra | 100 % | 4× | on | 56 | on | 100 % |
+| High | 85 % | 4× | on | 40 | on | 85 % |
+| Medium | 72 % | 2× | off | 28 | off | 65 % |
+| Low | 60 % | off | off | 16 | off | 45 % |
+
+The HUD and text stay at full sharpness on every tier. The full-screen effects run on single-sample buffers (only the scene itself is multisampled), which pays for most of the new effects.
+
+![before and after](docs/look/before_after.png)
+
+![before and after at speed](docs/look/before_after_speed.png)
+
+![the sky at dusk, light rain](docs/look/sky_dusk.png)
+
+URL options: `?weather=0..1` fixes the rain, `?sky=0..1` fixes the sky's place in its cycle, `?q=ultra|high|medium|low|auto` sets the quality.
+
 
 Pictures: `docs/city/`. The car (Halo GT) is built in Blender by `tools/blender/` (see that README).

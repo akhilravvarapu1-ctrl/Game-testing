@@ -15,6 +15,8 @@ export class CarAudio {
   private engGain!: GainNode;
   private squeal!: GainNode; private squealFilter!: BiquadFilterNode;
   private wind!: GainNode;
+  private rainG!: GainNode; private rainLow!: GainNode;
+  private rainLevel = 0.5;
   private noise!: AudioBuffer;
   muted = false;
 
@@ -71,8 +73,14 @@ export class CarAudio {
     wn.connect(wf).connect(this.wind).connect(this.master);
     const rn = noiseSrc();
     const rf = ctx.createBiquadFilter(); rf.type = 'highpass'; rf.frequency.value = 2500;
-    const rg = ctx.createGain(); rg.gain.value = 0.035;
-    rn.connect(rf).connect(rg).connect(this.master);
+    this.rainG = ctx.createGain(); this.rainG.gain.value = 0.035;
+    rn.connect(rf).connect(this.rainG).connect(this.master);
+    // the downpour's low roar on the roof and road
+    const rl = noiseSrc();
+    const rlf = ctx.createBiquadFilter(); rlf.type = 'bandpass'; rlf.frequency.value = 900; rlf.Q.value = 0.6;
+    this.rainLow = ctx.createGain(); this.rainLow.gain.value = 0;
+    rl.connect(rlf).connect(this.rainLow).connect(this.master);
+    this.setRain(this.rainLevel);
   }
 
   setMuted(m: boolean) {
@@ -94,6 +102,33 @@ export class CarAudio {
     this.squeal.gain.setTargetAtTime(Math.min(0.5, skid * 0.55), t, 0.04);
     this.squealFilter.frequency.setTargetAtTime(900 + skid * 500 + Math.sin(t * 13) * 60, t, 0.05);
     this.wind.gain.setTargetAtTime(Math.min(0.35, (speed / 70) ** 2 * 0.35), t, 0.1);
+  }
+
+  /** Rain from 0 (drizzle) to 1 (downpour). */
+  setRain(level: number) {
+    this.rainLevel = level;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.rainG.gain.setTargetAtTime(0.012 + 0.06 * level, ctx.currentTime, 0.5);
+    this.rainLow.gain.setTargetAtTime(0.09 * level * level, ctx.currentTime, 0.5);
+  }
+
+  /** Distant thunder: a long, low, rolling rumble. */
+  thunder(strength: number) {
+    const ctx = this.ctx;
+    if (!ctx || this.muted) return;
+    const t = ctx.currentTime, len = 3.5 + strength * 2;
+    const s = ctx.createBufferSource(); s.buffer = this.noise; s.loop = true;
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(260, t);
+    f.frequency.exponentialRampToValueAtTime(70, t + len);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.9 * strength, t + 0.12);
+    // rolls: a few swells as the sound comes back from different distances
+    for (let i = 1; i <= 3; i++) g.gain.exponentialRampToValueAtTime(0.9 * strength * (0.75 - i * 0.12) * (0.6 + Math.random() * 0.6), t + i * len * 0.22);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    s.connect(f).connect(g).connect(this.master);
+    s.start(t, Math.random()); s.stop(t + len + 0.1);
   }
 
   thud(strength: number) {

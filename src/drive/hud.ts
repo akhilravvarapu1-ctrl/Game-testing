@@ -23,6 +23,8 @@ export const KEY_HELP: [string, string][] = [
   ['R', 'reset car to the road'],
   ['T', 'drift assist on / off'],
   ['M', 'sound on / off'],
+  ['Y', 'rain: changing · light · heavy'],
+  ['Q', 'picture quality (Auto keeps 50+ FPS)'],
   ['H', 'show / hide keys'],
   ['F', 'free camera (city viewer)'],
 ];
@@ -34,6 +36,8 @@ export class DriveHud {
   private map = document.createElement('canvas');
   private drift = document.createElement('div');
   private camLabel = document.createElement('div');
+  /** Frame rate, picture quality and weather, under the camera label. */
+  perf = document.createElement('div');
   private help = document.createElement('div');
   private toast = document.createElement('div');
   private bars = [document.createElement('div'), document.createElement('div')];
@@ -60,7 +64,9 @@ export class DriveHud {
       #drive-hud .drift .pop { font: 800 26px system-ui; height: 30px; margin-top: 4px; transition: opacity .4s; }
       #drive-hud .cam { position: fixed; top: 16px; left: 18px; font: 700 12px system-ui; letter-spacing: .25em; color: #8ff6ff;
                         text-shadow: 0 0 6px #000; }
-      #drive-hud .help { position: fixed; top: 44px; left: 18px; background: rgba(6,8,16,.72); border: 1px solid #2c8fa855;
+      #drive-hud .perf { position: fixed; top: 36px; left: 18px; font: 600 11px ui-monospace, monospace; letter-spacing: .08em;
+        color: #cfd6ffb0; text-shadow: 0 1px 3px #000; white-space: pre; }
+      #drive-hud .help { position: fixed; top: 58px; left: 18px; background: rgba(6,8,16,.72); border: 1px solid #2c8fa855;
                          border-radius: 8px; padding: 10px 14px; font: 13px/1.65 system-ui; transition: opacity .4s; }
       #drive-hud .help b { display: inline-block; min-width: 92px; color: #ffd58a; font-weight: 700; }
       #drive-hud .help .t { font: 700 11px system-ui; letter-spacing: .25em; color: #8ff6ff; margin-bottom: 4px; }
@@ -78,12 +84,13 @@ export class DriveHud {
     this.drift.innerHTML = `<div class="lbl">DRIFT</div><div class="run">0</div><div class="angle"><i></i></div>
       <div class="tot"></div><div class="pop"></div>`;
     this.camLabel.className = 'cam';
+    this.perf.className = 'perf';
     this.help.className = 'help';
     this.help.innerHTML = `<div class="t">KEYS</div>` + KEY_HELP.map(([k, d]) => `<div><b>${k}</b>${d}</div>`).join('');
     this.toast.className = 'toast';
     for (const c of [this.dial, this.mini]) { c.width = 250 * this.dpr; c.height = 250 * this.dpr; }
     this.mini.width = this.mini.height = 210 * this.dpr;
-    this.root.append(...this.bars, this.dial, this.mini, this.drift, this.camLabel, this.help, this.toast);
+    this.root.append(...this.bars, this.dial, this.mini, this.drift, this.camLabel, this.perf, this.help, this.toast);
     document.body.appendChild(this.root);
     this.drawMap(layout);
   }
