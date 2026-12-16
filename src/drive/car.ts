@@ -3,7 +3,7 @@
  * from the physics state every frame.
  *
  *   - wheels roll at the tyre speed (spin under power, stop when locked); front wheels steer
- *   - the steering wheel turns 9x the road-wheel angle; the driver's hands stay on it
+ *   - the steering wheel turns 7.5x the road-wheel angle; the driver's hands stay on it
  *   - the body leans in corners, squats under power and dives under braking (spring-damped)
  *   - brake lights brighten under braking; reversing lights; headlights light the road ahead
  *
@@ -15,11 +15,11 @@ import type { Vehicle } from './physics';
 import { BODY_AHEAD } from './collision';
 
 /** Cabin materials get a faint fill glow (cheaper than a real light, which every material in the city would pay for). */
-const FILL: Record<string, number> = { Leather: 0.05, Alcantara: 0.05, Interior: 0.06, Trim: 0.04, Carbon: 0.035 };
+const FILL: Record<string, number> = { Leather: 0.13, Alcantara: 0.13, Interior: 0.15, Trim: 0.1, Carbon: 0.09 };
 /** Screens and the ambient strip are toned down: up close they would bloom over the view. */
 const DIM: Record<string, number> = { Screen: 0.3, ScreenAccent: 0.35, AmbientLight: 0.3 };
-const STEER_RATIO = 9;           // steering-wheel turns per road-wheel turn
-const HAND_LIMIT = 1.75;         // hands shuffle on the rim beyond ~100 degrees
+const STEER_RATIO = 7.5;         // steering-wheel turns per road-wheel turn
+const HAND_LIMIT = 0.85;         // hands follow the rim ~50 degrees, then slide on it (shuffle steering)
 
 export class PlayerCar {
   root = new THREE.Group();      // at the car origin on the road
@@ -129,8 +129,8 @@ export class PlayerCar {
 
     // ---------------------------------------------------------------- the driver
     const skin = new THREE.MeshStandardMaterial({ color: 0x8a5a44, roughness: 0.6 });
-    const jacket = new THREE.MeshStandardMaterial({ color: 0x2a2f3c, roughness: 0.75, emissive: 0x0c0c16 });
-    const glove = new THREE.MeshStandardMaterial({ color: 0x23242b, roughness: 0.45, emissive: 0x0a0a12 });
+    const jacket = new THREE.MeshStandardMaterial({ color: 0x2a2f3c, roughness: 0.75, emissive: 0x23202f });
+    const glove = new THREE.MeshStandardMaterial({ color: 0x23242b, roughness: 0.45, emissive: 0x1c1a24 });
     const hair = new THREE.MeshStandardMaterial({ color: 0x0d0b0b, roughness: 0.8 });
     const body = new THREE.Group();
     const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.32, 6, 16), jacket);

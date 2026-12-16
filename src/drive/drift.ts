@@ -27,7 +27,7 @@ export class DriftScore {
       this.runTime += dt;
       this.mult = Math.min(5, 1 + Math.floor(this.runTime / 2.5));
       // points per second: angle (capped) x speed
-      this.run += Math.min(deg, 60) * kmh * 0.012 * dt * this.mult;
+      this.run += Math.min(deg, 60) * kmh * 0.05 * dt * this.mult;
     } else if (this.drifting) {
       this.grace -= dt;
       if (this.grace <= 0) this.bank(time);

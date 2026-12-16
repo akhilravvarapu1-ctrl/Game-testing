@@ -6,13 +6,52 @@ An open-world racing game for the browser, set in a rainy neon city at night. Ev
 
 ```bash
 npm install
-npm run dev        # open the printed URL
-npm run build      # type-check and build to dist/
+npm run dev              # open the printed URL and click the page to drive
+npm run build            # type-check and build to dist/
+npm run build:single     # same, with the car model packed into a script chunk (dist-artifact/), for hosts that cannot serve .glb files
 ```
 
-The buttons at the top right jump between views: Lantern Market, Spire Row, the arch bridge and waterfall, Harbor Works, an overview and the top-down map. Drag to pan, right-drag to orbit and scroll to zoom. The HUD at the top left shows FPS, draw calls, triangles and live counts.
+The game starts in the driving mode on the Lantern Market high street. Press **F** for the free camera (the city viewer: buttons at the top right jump between views, drag to pan, right-drag to orbit, scroll to zoom); press F again to drive.
 
-URL options: `?view=market|spire|bridge|harbor|overview|map`, `?bloom=0`, `?fx=0` (no wet reflections or camera finish), `?rain=0`, `?cars=2000`.
+URL options: `?view=market|spire|bridge|harbor|overview|map` or `?cam=x,y,z,tx,ty,tz,fov` open the city viewer, `?bloom=0`, `?fx=0` (no wet reflections or camera finish), `?rain=0`, `?cars=2000`.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| W / ↑ | throttle |
+| S / ↓ | brake; hold when stopped to reverse |
+| A D / ← → | steer |
+| Space | handbrake |
+| C | next camera |
+| 1 2 3 4 | chase · hood · cockpit · movie camera |
+| R | put the car back on the nearest lane |
+| T | drift assist on / off |
+| M | sound on / off |
+| H | show / hide the key list |
+| F | free camera (city viewer) and back |
+
+A gamepad works too: left stick steers, right trigger is throttle, left trigger brakes, A or RB is the handbrake, Y changes camera, B resets.
+
+## Driving (`src/drive`)
+
+| Part | How it works |
+| --- | --- |
+| Physics (`physics.ts`) | A rigid body with four tyres, stepped 240 times a second at a fixed rate; frames draw between the last two steps, so motion is smooth at any refresh rate. Each step works out the tyre loads (weight, downforce, and load transfer: the car squats under power, dives under braking and leans in corners), then each tyre's side force from its slip angle and its drive or brake force, capped by a friction circle. A tyre that is spinning or locked has little side grip left. |
+| The car | 1,480 kg, mid-engined (43:57), rear-wheel drive with a limited-slip axle, 530 N m, six-speed automatic, wider and grippier rear tyres. On the wet road: 0–100 km/h in 4.3 s, 100–0 in 39 m, about 0.95 g in corners, top speed 307 km/h. |
+| Drifting | Too much throttle in a low gear, a lift or a stab of the brakes mid-corner, or the handbrake lets the rear slide out. Steering reach shrinks with speed to what the front tyres can use, plus a little more, so a hard turn at speed still overloads them and the rear lets go. The front wheels lean into the slide on their own (caster), which makes slides catchable from a keyboard; T weakens that help. |
+| Collisions (`collision.ts`) | Curb lines of every block, the river away from the bridges, the edge of the street grid, and the traffic cars, all with impulses that also spin the car. Traffic brakes for the player. |
+| Cameras (`cameras.ts`) | Chase on a spring that swings toward the slide in a drift; hood; cockpit with the driver's gloved hands on the wheel (arms solved each frame) and a head that leans against the g-forces; movie: letterboxed long-lens trackside, low and tracking shots that cut when the car goes by. |
+| HUD (`hud.ts`) | Speed dial with revs, redline and gear; minimap that turns with the car (roads, river, traffic, north); drift score: angle × speed, a ×1–×5 multiplier for long or linked drifts, banked when the drift ends, lost if you crash. |
+| Sound (`audio.ts`) | Synthesised engine, tyre squeal, wind, rain and impacts; starts on the first click or key. |
+
+| Chase | Drift |
+| --- | --- |
+| ![chase](docs/drive/chase.png) | ![drift](docs/drive/drift.png) |
+| **Hood** | **Cockpit** |
+| ![hood](docs/drive/hood.png) | ![cockpit](docs/drive/cockpit.png) |
+| **Movie** | |
+| ![movie](docs/drive/movie.png) | |
 
 ## The city (`src/city`, `src/sim`)
 

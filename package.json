@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:single": "tsc --noEmit && VITE_INLINE_CAR=1 vite build --outDir dist-artifact"
   },
   "dependencies": {
     "three": "^0.182.0"

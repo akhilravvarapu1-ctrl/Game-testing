@@ -164,7 +164,7 @@ const loader = new GLTFLoader();
 let game: DriveGame | null = null;
 let driving = DRIVE;
 const carReady = new Promise<void>((resolve) => {
-  loader.load('./cars/halo_gt.glb', (g) => {
+  const onCar = (g: { scene: THREE.Group }) => {
     if (DRIVE) {
       game = new DriveGame(scene, camera, city.layout, city.traffic, g.scene, shadowTexture());
       (window as any).__drive = game;
@@ -189,7 +189,16 @@ const carReady = new Promise<void>((resolve) => {
       scene.add(c);
     }
     resolve();
-  }, undefined, (e) => { console.error('car load failed', e); resolve(); });
+  };
+  const fail = (e: unknown) => { console.error('car load failed', e); resolve(); };
+  if (import.meta.env.VITE_INLINE_CAR === '1') {
+    // single-host builds (where .glb files cannot be served): the model ships inside a script chunk
+    import('../assets/cars/halo_gt.glb?inline').then((m) => {
+      const b64 = (m.default as string).split(',')[1];
+      const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      loader.parse(bin.buffer, './', onCar, fail);
+    }, fail);
+  } else loader.load('./cars/halo_gt.glb', onCar, undefined, fail);
 });
 
 // ---------------------------------------------------------------- map overlay (district outlines + labels)

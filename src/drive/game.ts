@@ -52,8 +52,15 @@ export class DriveGame {
     this.place(START.x, START.z, START.h);
     this.setCamera('chase');
     this.hud.showHelp(14, performance.now() / 1000);
-    window.addEventListener('keydown', () => this.audio.start());
-    window.addEventListener('pointerdown', () => this.audio.start());
+    // the page only gets keys once it has focus (inside a frame that means a click): say so
+    const start = document.createElement('div');
+    start.textContent = 'CLICK TO DRIVE';
+    start.style.cssText = 'position:fixed;left:50%;top:58%;transform:translate(-50%,-50%);padding:14px 26px;border:1px solid #4ff0ffaa;' +
+      'border-radius:8px;background:rgba(6,8,16,.7);color:#e9f8ff;font:700 16px system-ui;letter-spacing:.25em;cursor:pointer;z-index:5';
+    if (!new URLSearchParams(location.search).has('w')) document.body.appendChild(start);
+    const go = () => { this.audio.start(); start.remove(); window.focus(); };
+    window.addEventListener('keydown', go);
+    window.addEventListener('pointerdown', go);
   }
 
   place(x: number, z: number, h: number) {

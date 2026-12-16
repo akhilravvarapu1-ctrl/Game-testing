@@ -4,5 +4,6 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   base: './',
   publicDir: 'assets',
+  assetsInclude: ['**/*.glb'],
   build: { outDir: 'dist', chunkSizeWarningLimit: 2000 },
 });
