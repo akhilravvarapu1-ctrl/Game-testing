@@ -127,6 +127,8 @@ export class Vehicle {
   gear = 1;          // -1 reverse, 1..6
   rpm = 900;
   shiftTimer = 0;
+  /** After an upshift off the limiter, no downshift for a moment (else it would hunt). */
+  holdGear = 0;
   reverseHold = 0;
   steer = 0;         // road-wheel angle, rad (+ = left)
   // filtered body accelerations (car frame) for load transfer and body lean
@@ -188,12 +190,25 @@ export class Vehicle {
       [throttle, brake] = [c.brake, c.throttle];
       if (c.throttle > 0.1 && u > -0.6) { this.gear = 1; [throttle, brake] = [c.throttle, c.brake]; }
     }
+    // traction aid (part of the assist, off with T): below ~50 km/h, when the rear tyres spin or the
+    // tail starts to swing, the throttle is eased, so a keyboard's all-or-nothing throttle pulls away
+    // and round slow corners instead of spinning the car. Faster than that, the slides are all yours.
+    if (this.assist > 0.5 && this.gear > 0 && !c.handbrake) {
+      const low = 1 - Math.min(1, Math.max(0, (speed - 10) / 5));
+      const cut = (this.driveSlip - 0.1) * 3 + (Math.abs(this.beta) - 0.1) * 5;
+      throttle *= 1 - Math.min(0.85, Math.max(0, cut)) * low;
+    }
+    if (this.holdGear > 0) this.holdGear -= dt;
     if (this.shiftTimer > 0) this.shiftTimer -= dt;
     else if (this.gear > 0) {
       const r = this.rpmAt(this.gear, u);
-      if (r > s.redline - 350 && this.gear < s.gears.length && this.driveSlip < 0.3) {
+      // shift up at the shift point, or when spinning wheels hold the engine on the limiter (the taller
+      // gear cuts the torque at the wheels and they find grip; then hold it a moment)
+      const onLimiter = this.rpm > s.redline - 120 && this.driveSlip > 0.3 && u > 3;
+      if ((r > s.redline - 350 && this.driveSlip < 0.3 || onLimiter) && this.gear < s.gears.length) {
         this.gear++; this.shiftTimer = 0.14;
-      } else if (this.gear > 1 && r < (throttle > 0.5 ? 3600 : 2400) && this.rpmAt(this.gear - 1, u) < s.redline - 900) {
+        if (onLimiter) this.holdGear = 1.5;
+      } else if (this.gear > 1 && this.holdGear <= 0 && r < (throttle > 0.5 ? 3600 : 2400) && this.rpmAt(this.gear - 1, u) < s.redline - 900) {
         this.gear--; this.shiftTimer = 0.18;
       }
     }

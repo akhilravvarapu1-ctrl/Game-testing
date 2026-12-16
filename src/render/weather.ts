@@ -50,6 +50,11 @@ export class Weather {
     if (this.fixedRain !== null) this.rain = this.wet = this.fixedRain;
   }
 
+  setMode(m: RainMode) {
+    this.mode = m;
+    this.fixedRain = null;
+  }
+
   cycleMode() {
     this.mode = this.mode === 'auto' ? 'light' : this.mode === 'light' ? 'heavy' : 'auto';
     this.fixedRain = null;

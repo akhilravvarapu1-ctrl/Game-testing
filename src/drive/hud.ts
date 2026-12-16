@@ -26,6 +26,8 @@ export const KEY_HELP: [string, string][] = [
   ['Y', 'rain: changing · light · heavy'],
   ['Q', 'picture quality (Auto keeps 50+ FPS)'],
   ['H', 'show / hide keys'],
+  ['V', 'city tour (for recording clips)'],
+  ['Esc', 'menu: change car or weather'],
   ['F', 'free camera (city viewer)'],
 ];
 
@@ -167,7 +169,8 @@ export class DriveHud {
     g.strokeStyle = 'rgba(79,240,255,0.35)'; g.lineWidth = 1.5;
     g.beginPath(); g.arc(cx, cy, R + 11, 0, Math.PI * 2); g.stroke();
     // rpm arc (inner)
-    const rpmA = (r: number) => a0 + (a1 - a0) * Math.min(1, r / 8000);
+    const rpmMax = Math.ceil((v.spec.redline + 400) / 1000) * 1000;
+    const rpmA = (r: number) => a0 + (a1 - a0) * Math.min(1, r / rpmMax);
     g.lineWidth = 7;
     g.strokeStyle = 'rgba(255,255,255,0.08)';
     g.beginPath(); g.arc(cx, cy, R - 42, a0, a1); g.stroke();

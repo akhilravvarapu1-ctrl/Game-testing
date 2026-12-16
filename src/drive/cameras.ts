@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import type { Vehicle } from './physics';
 import type { PlayerCar } from './car';
-import type { World } from './collision';
+import type { World, OBox } from './collision';
 
 export type CamMode = 'chase' | 'hood' | 'cockpit' | 'movie';
 export const CAM_MODES: CamMode[] = ['chase', 'hood', 'cockpit', 'movie'];
@@ -31,7 +31,20 @@ export class DriveCameras {
   private shotCount = 0;
   private init = false;
 
+  /** Traffic cars near the player (set by the game each frame): the chase camera keeps out of them. */
+  boxes: OBox[] = [];
   constructor(private camera: THREE.PerspectiveCamera, private world: World) {}
+
+  /** Is the point inside one of the traffic cars (with a margin)? */
+  private inTraffic(px: number, pz: number, m: number) {
+    for (const b of this.boxes) {
+      const dx = px - b.x, dz = pz - b.z;
+      if (dx * dx + dz * dz > 49) continue;
+      const sh = Math.sin(b.h), ch = Math.cos(b.h);
+      if (Math.abs(dx * sh + dz * ch) < b.hl + m && Math.abs(dx * ch - dz * sh) < b.hw + m) return true;
+    }
+    return false;
+  }
 
   set(mode: CamMode) {
     this.mode = mode;
@@ -68,6 +81,12 @@ export class DriveCameras {
       if (!this.init) this.lookPos.copy(look);
       this.lookPos.lerp(look, 1 - Math.exp(-dt * 14));
       cam.position.copy(this.chasePos);
+      // a car right behind: slide the camera in along the boom and up over its roof, never inside it
+      for (let k = 0; k < 16 && this.inTraffic(cam.position.x, cam.position.z, 0.5); k++) {
+        cam.position.x += (x - cam.position.x) * 0.12;
+        cam.position.z += (z - cam.position.z) * 0.12;
+        cam.position.y = Math.max(cam.position.y, 2.4);
+      }
       cam.up.set(0, 1, 0);
       cam.lookAt(this.lookPos);
       fov = 60 + Math.min(14, speed * 0.2);

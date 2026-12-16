@@ -31,9 +31,44 @@ URL options: `?view=market|spire|bridge|harbor|overview|map` or `?cam=x,y,z,tx,t
 | Y | rain: changing on its own · light · heavy |
 | Q | picture quality: Auto · Ultra · High · Medium · Low |
 | H | show / hide the key list |
+| V | city tour: a slow, letterboxed film of the city for recording clips (V or Esc to stop) |
+| Esc | back to the menu to change car or weather (Resume to carry on) |
 | F | free camera (city viewer) and back |
 
 A gamepad works too: left stick steers, right trigger is throttle, left trigger brakes, A or RB is the handbrake, Y changes camera, B resets.
+
+## Start menu, cars and city tour
+
+The game opens on a menu over a slow turn around the car in the rain. Pick a car (click, or ← →), pick the weather (↑ ↓), then **Drive** (Enter) or **City tour** (V). The choices are remembered. Esc while driving brings the menu back.
+
+| Car | Colours | Character |
+| --- | --- | --- |
+| Kite | teal, yellow accents | 1,260 kg, a high-revving four (to 8,600 rpm), the sharpest steering and most grip; 0–100 km/h 4.0 s, 281 km/h |
+| Halo GT | silver, cyan accents | the all-rounder: mid-engined six, 1,480 kg; 0–100 km/h 4.3 s, 307 km/h |
+| Vanta | black, pink accents | a loud eight with the most torque on the least rear grip: the easiest to slide; 0–100 km/h 4.6 s, 283 km/h |
+| Mule | deep red, orange accents | a heavy grand tourer (1,820 kg) with a deep twelve, huge pull, long gears and big brakes; 0–100 km/h 4.1 s, 300 km/h |
+
+All four use the Halo GT body for now (each with its own paint, accent lights, handling and engine note); their own body shapes are still to be modelled.
+
+**City tour** (`tour.ts`): a loop of eight slow shots joined by fades through black, with the HUD hidden and letterbox bars: a low dolly up the Lantern Market high street, a crane move over the lantern strings, the Spire Row boulevard tilting up the towers, a low shot following a car through traffic, the arch bridge and the waterfall from the road and from above, the harbour cranes, and a flyover of the towers. Traffic, people, rain and sky carry on as normal, so every pass is different.
+
+| Start menu | City tour (8 shots) |
+| --- | --- |
+| ![menu](docs/play/menu.png) | ![tour](docs/play/tour.jpg) |
+
+## Sound (`src/drive/audio.ts`)
+
+Everything is made in code with the Web Audio API: no sound files.
+
+| Sound | How |
+| --- | --- |
+| Engine | Two detuned saws at the firing frequency (rpm × pulses per turn, so it climbs with the revs in each gear) and a half-order rumble, through a soft clipper and a low-pass that opens with the throttle. Each car has its own voice: a buzzy four, the six, a burbling V8 (uneven firing at low revs), a smooth twelve. A gearbox whine rises steadily with road speed through every gear |
+| Tyres | A tonal squeal and two bands of noise that grow with sliding, plus the hiss of wet tyres and the road's roar, both rising with speed |
+| Wind | Grows with the square of speed (softer in the cockpit) |
+| Rain | A high hiss and a low roar that follow the weather; drops drumming on the roof in the cockpit |
+| Passing traffic | Five voices follow the nearest moving cars: engine and tyre hiss, panned left or right to where the car is, louder as it nears, pitched up as it comes and down as it goes (Doppler) |
+| City | A low hum of mains and distant traffic that swells slowly, and the odd distant horn |
+| Thunder, impacts | Long low rolls a moment after lightning; a thud on a crash |
 
 ## Driving (`src/drive`)
 
@@ -42,7 +77,8 @@ A gamepad works too: left stick steers, right trigger is throttle, left trigger 
 | Physics (`physics.ts`) | A rigid body with four tyres, stepped 240 times a second at a fixed rate; frames draw between the last two steps, so motion is smooth at any refresh rate. Each step works out the tyre loads (weight, downforce, and load transfer: the car squats under power, dives under braking and leans in corners), then each tyre's side force from its slip angle and its drive or brake force, capped by a friction circle. A tyre that is spinning or locked has little side grip left. |
 | The car | 1,480 kg, mid-engined (43:57), rear-wheel drive with a limited-slip axle, 530 N m, six-speed automatic, wider and grippier rear tyres. On the wet road: 0–100 km/h in 4.3 s, 100–0 in 39 m, about 0.95 g in corners, top speed 307 km/h. |
 | Drifting | Too much throttle in a low gear, a lift or a stab of the brakes mid-corner, or the handbrake lets the rear slide out. Steering reach shrinks with speed to what the front tyres can use, plus a little more, so a hard turn at speed still overloads them and the rear lets go. The front wheels lean into the slide on their own (caster), which makes slides catchable from a keyboard; T weakens that help. |
-| Collisions (`collision.ts`) | Curb lines of every block, the river away from the bridges, the edge of the street grid, and the traffic cars, all with impulses that also spin the car. Traffic brakes for the player. |
+| Collisions (`collision.ts`) | Curb lines of every block, the river away from the bridges, the edge of the street grid, and the traffic cars, all with impulses that also spin the car. Traffic brakes for the player; a car held up for 3 s by a player who has stopped drives on through them, so you can never be boxed in for good. R puts the car back on the nearest lane where no traffic stands. |
+| Assist (T) | On by default: the front wheels lean into a slide on their own, and below ~50 km/h the throttle is eased when the rear tyres spin or the tail starts to swing, so a keyboard's all-or-nothing throttle pulls away and round slow corners. At speed, a hard turn still lets the rear slide out. T turns both off. |
 | Cameras (`cameras.ts`) | Chase on a spring that swings toward the slide in a drift; hood; cockpit with the driver's gloved hands on the wheel (arms solved each frame) and a head that leans against the g-forces; movie: letterboxed long-lens trackside, low and tracking shots that cut when the car goes by. |
 | HUD (`hud.ts`) | Speed dial with revs, redline and gear; minimap that turns with the car (roads, river, traffic, north); drift score: angle × speed, a ×1–×5 multiplier for long or linked drifts, banked when the drift ends, lost if you crash. |
 | Sound (`audio.ts`) | Synthesised engine, tyre squeal, wind, rain and impacts; starts on the first click or key. |

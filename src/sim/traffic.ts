@@ -37,7 +37,14 @@ interface Car {
   variant: number;
   color: THREE.Color;
   x: number; z: number; heading: number;
+  /** Seconds spent held up by a stopped player; after GIVE_UP s the car stops waiting and goes on. */
+  wait: number;
+  /** Passing through the stopped player's car (no collision) until it is clear of it. */
+  ghost: boolean;
 }
+
+/** How long a car waits for a player who is not moving before it drives on (as a ghost). */
+const GIVE_UP = 3;
 
 const CAR_LEN = 5.0;
 
@@ -336,7 +343,7 @@ export class Traffic {
       if (l.cars.some((c) => Math.abs(c.s - s) < 9)) continue;
       const variant = this.rng.chance(0.12) ? 3 : this.rng.chance(0.15) ? 2 : this.rng.chance(0.3) ? 1 : 0;
       const car: Car = {
-        lane: l, turn: null, next: this.pickTurn(l), s, v: l.vmax * 0.6, speedK: this.rng.range(0.85, 1.1),
+        lane: l, turn: null, next: this.pickTurn(l), s, v: l.vmax * 0.6, speedK: this.rng.range(0.85, 1.1), wait: 0, ghost: false,
         variant, color: variant === 3 ? TAXI : this.rng.pick(PAINT), x: 0, z: 0, heading: 0,
       };
       l.cars.push(car);
@@ -345,7 +352,23 @@ export class Traffic {
   }
 
   /** The player's car, if any: traffic brakes for it instead of driving through it. */
-  player: { x: number; z: number } | null = null;
+  player: { x: number; z: number; v: number } | null = null;
+  /** Seconds a car waits for a stopped player (endless while the player's car is parked in the menu). */
+  patience = GIVE_UP;
+
+  /**
+   * Should car c hold back for the player? Not while it is a ghost; and a car held up by a player
+   * who has stopped gives up after GIVE_UP s (otherwise a player boxed in between cars that all
+   * wait for them would be stuck for good).
+   */
+  private holdFor(c: Car, P: { x: number; z: number; v: number }, dt: number) {
+    if (c.ghost) return false;
+    if (P.v < 1) {
+      c.wait += dt;
+      if (c.wait > this.patience) { c.ghost = true; return false; }
+    } else c.wait = Math.max(0, c.wait - dt);
+    return true;
+  }
 
   update(dt: number, time: number, cam: THREE.Vector3) {
     dt = Math.min(dt, 0.1);
@@ -375,7 +398,7 @@ export class Traffic {
         if (P) {
           const px = P.x - c.x, pz = P.z - c.z;
           const ahead = px * l.dx + pz * l.dz;
-          if (ahead > 0 && ahead < 40 && Math.abs(px * l.dz - pz * l.dx) < 2.8) gap = Math.min(gap, ahead - CAR_LEN / 2 - 3.2);
+          if (ahead > 0 && ahead < 40 && Math.abs(px * l.dz - pz * l.dx) < 2.8 && this.holdFor(c, P, dt)) gap = Math.min(gap, ahead - CAR_LEN / 2 - 3.2);
         }
         const target = Math.min(v0, Math.sqrt(Math.max(0, 2 * 5 * Math.max(0, gap - 0.5))));
         const a = THREE.MathUtils.clamp((target - c.v) * 2.0, -9, 2.6);
@@ -383,6 +406,8 @@ export class Traffic {
         c.s += c.v * dt;
       }
     }
+    // a ghost turns solid again once it is well clear of the player
+    if (P) for (const c of this.cars) if (c.ghost && (c.x - P.x) ** 2 + (c.z - P.z) ** 2 > 100) { c.ghost = false; c.wait = 0; }
     // move cars between lanes and junction turns
     for (const c of this.cars) {
       if (c.turn) {
@@ -393,7 +418,7 @@ export class Traffic {
           const px = P.x - c.x, pz = P.z - c.z;
           const fx = Math.sin(c.heading), fz = Math.cos(c.heading);
           const ahead = px * fx + pz * fz;
-          if (ahead > 0 && ahead < 9 && Math.abs(px * fz - pz * fx) < 3) c.v = Math.max(0, c.v - 12 * dt);
+          if (ahead > 0 && ahead < 9 && Math.abs(px * fz - pz * fx) < 3 && this.holdFor(c, P, dt)) c.v = Math.max(0, c.v - 12 * dt);
         }
         c.s += c.v * dt;
         if (c.s >= t.len) {

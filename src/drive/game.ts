@@ -14,6 +14,7 @@ import { DriveHud } from './hud';
 import { DriftScore } from './drift';
 import { Input } from './input';
 import { CarAudio } from './audio';
+import { type CarDef, paintCar } from './cars';
 import type { Layout } from '../city/layout';
 import type { Traffic } from '../sim/traffic';
 
@@ -48,24 +49,46 @@ export class DriveGame {
     this.car = new PlayerCar(model, shadowTex);
     scene.add(this.car.root);
     this.cams = new DriveCameras(camera, this.world);
+    this.cams.boxes = this.boxes;
     this.hud = new DriveHud(layout);
     this.place(START.x, START.z, START.h);
     this.setCamera('chase');
-    this.hud.showHelp(14, performance.now() / 1000);
-    // the page only gets keys once it has focus (inside a frame that means a click): say so
-    const start = document.createElement('div');
-    start.textContent = 'CLICK TO DRIVE';
-    start.style.cssText = 'position:fixed;left:50%;top:58%;transform:translate(-50%,-50%);padding:14px 26px;border:1px solid #4ff0ffaa;' +
-      'border-radius:8px;background:rgba(6,8,16,.7);color:#e9f8ff;font:700 16px system-ui;letter-spacing:.25em;cursor:pointer;z-index:5';
-    if (!new URLSearchParams(location.search).has('w')) document.body.appendChild(start);
-    const go = () => { this.audio.start(); start.remove(); window.focus(); };
+    // browsers allow sound only after a click or key press
+    const go = () => { this.audio.start(); window.focus(); };
     window.addEventListener('keydown', go);
     window.addEventListener('pointerdown', go);
+  }
+
+  /** Swap to another of the four cars where this one stands: handling, paint and engine note. */
+  setCar(def: CarDef) {
+    this.def = def;
+    this.v.spec = def.spec;
+    this.v.rpm = Math.max(this.v.rpm, def.spec.idle);
+    paintCar(this.car.root, def);
+    this.audio.setEngine(def.engine);
+  }
+  def: CarDef | null = null;
+
+  /** Called when driving starts or resumes: drop keys pressed meanwhile, show the keys once. */
+  begin(firstTime: boolean) {
+    this.input.takePressed();
+    this.acc = 0;
+    this.setCamera(this.cams.mode);
+    if (firstTime) this.hud.showHelp(12, performance.now() / 1000);
+  }
+
+  /** A frame while not driving (menu, city tour): the car stands, its sounds fade out. */
+  idle(dt: number) {
+    this.input.takePressed();
+    const p = this.pose;
+    this.car.update(this.v, p.x, p.z, p.h, dt, false);
+    this.audio.update(this.v.spec.idle, 0, 0, 0, 0);
   }
 
   place(x: number, z: number, h: number) {
     this.v.place(x, z, h);
     this.prev = { x, z, h };
+    this.pose = { x, z, h };
     this.acc = 0;
     this.cams.set(this.cams.mode);
   }
@@ -79,19 +102,34 @@ export class DriveGame {
     this.hud.root.style.display = on ? '' : 'none';
   }
 
-  /** Put the car back on the nearest lane, pointing the way that lane runs. */
+  /**
+   * Put the car back on the nearest lane, pointing the way that lane runs, on a stretch clear of
+   * traffic (a little further along if a car is standing there).
+   */
   resetToRoad() {
     const v = this.v;
-    let best: { x: number; z: number; h: number; d: number } | null = null;
     const fx = Math.sin(v.h), fz = Math.cos(v.h);
+    const cands: { l: Traffic["lanes"][number]; t: number; d: number }[] = [];
     for (const l of this.traffic.lanes) {
       const t = Math.max(8, Math.min(l.len - 8, (v.x - l.sx) * l.dx + (v.z - l.sz) * l.dz));
       const px = l.sx + l.dx * t, pz = l.sz + l.dz * t;
       // prefer lanes running the way the car points
-      const d = Math.hypot(px - v.x, pz - v.z) + (l.dx * fx + l.dz * fz < 0 ? 12 : 0);
-      if (!best || d < best.d) best = { x: px, z: pz, h: Math.atan2(l.dx, l.dz), d };
+      cands.push({ l, t, d: Math.hypot(px - v.x, pz - v.z) + (l.dx * fx + l.dz * fz < 0 ? 12 : 0) });
     }
-    if (best) this.place(best.x, best.z, best.h);
+    cands.sort((a, b) => a.d - b.d);
+    const clear = (x: number, z: number) => this.traffic.cars.every((c) => (c.x - x) ** 2 + (c.z - z) ** 2 > 81);
+    for (const { l, t } of cands.slice(0, 8)) {
+      for (const off of [0, 12, 24, -12, 36]) {
+        const tt = t + off;
+        if (tt < 6 || tt > l.len - 6) continue;
+        const x = l.sx + l.dx * tt, z = l.sz + l.dz * tt;
+        if (!clear(x, z)) continue;
+        this.place(x, z, Math.atan2(l.dx, l.dz));
+        this.drift.crash(this.clock);
+        return;
+      }
+    }
+    if (cands[0]) { const { l, t } = cands[0]; this.place(l.sx + l.dx * t, l.sz + l.dz * t, Math.atan2(l.dx, l.dz)); }
     this.drift.crash(this.clock);
   }
 
@@ -116,6 +154,7 @@ export class DriveGame {
     // ------------------------------------------------ traffic near the car, as moving boxes
     this.boxes.length = 0;
     for (const c of this.traffic.cars) {
+      if (c.ghost) continue;          // gave up waiting for the stopped player: drives through
       const dx = c.x - this.v.x, dz = c.z - this.v.z;
       if (dx * dx + dz * dz > 45 * 45) continue;
       const [hl, hw] = TRAFFIC_SIZE[c.variant] ?? TRAFFIC_SIZE[0];
@@ -131,7 +170,8 @@ export class DriveGame {
       // traffic moves on during the frame
       for (const b of this.boxes) { b.x += b.vx! * STEP; b.z += b.vz! * STEP; }
       impact = Math.max(impact, collide(this.v, this.world, this.boxes, this.tmp));
-      this.drift.update(STEP, this.v.beta, this.v.speed, simTime + t);
+      // sliding counts only going forwards (reversing is not a 180-degree drift)
+      this.drift.update(STEP, this.v.gear > 0 && this.v.fwdSpeed > 0 ? this.v.beta : 0, this.v.speed, simTime + t);
       this.acc -= STEP;
       t += STEP;
     }
@@ -141,7 +181,7 @@ export class DriveGame {
       this.audio.thud(impact);
       if (impact > 3.5) this.drift.crash(simTime);
     }
-    this.traffic.player = { x: this.v.x, z: this.v.z };
+    this.traffic.player = { x: this.v.x, z: this.v.z, v: this.v.speed };
 
     // ------------------------------------------------ draw between the last two physics states
     const a = this.acc / STEP;
@@ -156,7 +196,7 @@ export class DriveGame {
     this.car.update(this.v, x, z, h, dt, braking || this.controls.handbrake);
     this.cams.update(dt, this.v, this.car, x, z, h, simTime);
     this.hud.update(this.v, this.drift, x, z, h, this.traffic.near(x, z, 400), now, simTime);
-    this.audio.update(this.v.rpm, this.controls.throttle, this.v.speed, this.v.skid());
+    this.audio.update(this.v.rpm, this.controls.throttle, this.v.speed, this.v.skid(), 1, this.cams.mode === 'cockpit');
   }
 
   /** Run the car without drawing (for automated tests): seconds of driving with fixed controls. */

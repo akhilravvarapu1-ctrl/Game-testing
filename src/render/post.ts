@@ -555,7 +555,7 @@ class LensPass extends Pass {
             }
           }
           // ---- anamorphic streaks
-          if (uStreak > 0.5) col += texture2D(tStreak, vUv).rgb * vec3(0.55, 0.75, 1.0) * 0.35;
+          if (uStreak > 0.5) col += texture2D(tStreak, vUv).rgb * vec3(0.55, 0.75, 1.0) * 0.2;
           // ---- rain caught in the light
           if (uBloomOn > 0.5 && uRain > 0.02) {
             vec3 glow = texture2D(tBloom, vUv).rgb;

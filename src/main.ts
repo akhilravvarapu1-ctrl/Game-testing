@@ -9,6 +9,9 @@ import { updateDrawDistance } from './util/instancing';
 import { setEnvironment, shared } from './city/materials';
 import { HALF, QUAY, RIVER, WALL } from './city/layout';
 import { DriveGame } from './drive/game';
+import { CityTour } from './drive/tour';
+import { carById } from './drive/cars';
+import { StartMenu } from './ui/menu';
 import { Weather, weatherU } from './render/weather';
 import { buildSky } from './render/sky';
 import { Quality, type Tier } from './render/quality';
@@ -188,12 +191,25 @@ let useFx = params.get('fx') !== '0';
 // ---------------------------------------------------------------- the Halo GT, parked/driving in each street view
 const loader = new GLTFLoader();
 let game: DriveGame | null = null;
-let driving = DRIVE;
+/**
+ * What the player is doing: the start menu, driving, watching the city tour, or flying the free
+ * camera (F). Automated runs (?w=) skip the menu unless ?menu=1.
+ */
+type Mode = 'menu' | 'drive' | 'tour' | 'free';
+const SHOW_MENU = DRIVE && (params.get('menu') === '1' || (!params.has('w') && params.get('menu') !== '0'));
+let mode: Mode = !DRIVE ? 'free' : SHOW_MENU ? 'menu' : 'drive';
+let tourFrom: Mode = 'menu';
+let droveOnce = false;
+const menu = new StartMenu();
+let tour: CityTour | null = null;
 const carReady = new Promise<void>((resolve) => {
   const onCar = (g: { scene: THREE.Group }) => {
     if (DRIVE) {
       game = new DriveGame(scene, camera, city.layout, city.traffic, g.scene, shadowTexture());
+      game.setCar(params.has('car') ? carById(params.get('car')) : menu.car);
+      tour = new CityTour(camera, city.traffic);
       (window as any).__drive = game;
+      (window as any).__tour = tour;
       resolve();
       return;
     }
@@ -298,31 +314,72 @@ function drawMapOverlay() {
 const hud = document.getElementById('hud')!;
 const views = document.getElementById('views')!;
 function applyUi() {
-  hud.style.display = params.get('hud') === '0' || (params.has('w') && params.get('hud') !== '1') || driving ? 'none' : '';
-  views.style.display = params.get('ui') === '0' || driving ? 'none' : '';
-  game?.setVisible(driving && params.get('ui') !== '0');
+  const free = mode === 'free';
+  hud.style.display = params.get('hud') === '0' || (params.has('w') && params.get('hud') !== '1') || !free ? 'none' : '';
+  views.style.display = params.get('ui') === '0' || !free ? 'none' : '';
+  game?.setVisible(mode === 'drive' && params.get('ui') !== '0');
 }
-/** Switch between driving and the free camera (F in either). */
-function setDriving(on: boolean) {
-  if (!game) return;
-  driving = on;
-  controls.enabled = !on;
-  if (!on) {
+/** Switch between the menu, driving, the city tour and the free camera. */
+function setMode(m: Mode, resume = droveOnce) {
+  if (!game && m !== 'free') return;
+  const prev = mode;
+  mode = m;
+  menu.setVisible(m === 'menu', resume);
+  controls.enabled = m === 'free';
+  if (prev === 'tour' && m !== 'tour') tour?.stop();
+  if (m === 'free' && game) {
     const p = game.pose;
     camera.near = 0.3; camera.fov = 62; camera.updateProjectionMatrix();
     camera.position.set(p.x - Math.sin(p.h) * 14, 7, p.z - Math.cos(p.h) * 14);
     controls.target.set(p.x, 1, p.z);
     controls.update();
-  } else {
-    game.input.takePressed();   // drop keys pressed while flying around
-    game.setCamera(game.cams.mode);
   }
+  if (m === 'drive') { game!.begin(!droveOnce); droveOnce = true; }
+  // traffic queues patiently behind the parked car in the menu and the tour, not while driving
+  city.traffic.patience = m === 'drive' ? 3 : Infinity;
+  if (m === 'tour') tour?.start();
+  if (m === 'menu') { camera.near = 0.3; showroomT = 0; }
   applyUi();
 }
+/** Behind the menu: a slow turn around the chosen car where it stands. */
+let showroomT = 0;
+function showroom(dt: number) {
+  if (!game) return;
+  showroomT += dt;
+  const p = game.pose;
+  const a = p.h + Math.PI + 0.75 + showroomT * 0.1;
+  camera.fov = 42;
+  // an oval: long along the car, narrower across it, and kept on the road (off the pavement)
+  const fx = Math.sin(p.h), fz = Math.cos(p.h);
+  const along = Math.cos(a - p.h) * 7.4, across = Math.sin(a - p.h) * 4.2;
+  const q = { x: p.x + fx * along + fz * across, z: p.z + fz * along - fx * across };
+  game.world.clampPoint(q, 0.6);
+  camera.position.set(q.x, 1.25, q.z);
+  camera.lookAt(p.x, -0.15, p.z);
+  camera.updateProjectionMatrix();
+}
+menu.onCar = (c) => { game?.setCar(c); };
+menu.onWeather = (w) => weather.setMode(w);
+menu.onDrive = () => setMode('drive');
+menu.onTour = () => { tourFrom = 'menu'; setMode('tour'); };
+if (!params.has('weather')) weather.setMode(menu.weather);
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
-  if (e.code === 'KeyF' && game) setDriving(!driving);
   const now = performance.now() / 1000;
+  if (e.code === 'KeyF' && game) {
+    if (mode === 'free') setMode('drive');
+    else if (mode === 'drive') setMode('free');
+  }
+  if (e.code === 'KeyV' && game) {
+    if (mode === 'tour') setMode(tourFrom);
+    else { tourFrom = mode === 'free' ? 'drive' : mode; setMode('tour'); }
+  }
+  if (e.code === 'Escape' && game) {
+    if (mode === 'drive') setMode('menu', true);
+    else if (mode === 'tour') setMode(tourFrom);
+    else if (mode === 'menu' && droveOnce) setMode('drive');
+  }
+  if (mode !== 'drive') return;
   if (e.code === 'KeyY') {
     const m = weather.cycleMode();
     game?.hud.say(m === 'auto' ? 'RAIN · CHANGING' : m === 'light' ? 'RAIN · LIGHT' : 'RAIN · HEAVY', now);
@@ -368,9 +425,9 @@ function frame(dt: number) {
 /** Speed blur: none below 70 km/h, full by 220 km/h; only while driving. */
 function updateLens(dt: number) {
   lens.frameDt = dt;
-  const kmh = game && driving ? Math.abs(game.v.speed) * 3.6 : 0;
+  const kmh = game && mode === 'drive' ? Math.abs(game.v.speed) * 3.6 : 0;
   lens.motion = THREE.MathUtils.smoothstep(kmh, 70, 220);
-  lens.car = game && driving ? game.car.root : null;
+  lens.car = game && mode === 'drive' ? game.car.root : null;
 }
 
 let perfT = 0;
@@ -394,6 +451,23 @@ function updateHud() {
     `buildings ${s.buildings}   signs ${s.signs}   lamps ${s.lamps}   trees ${s.trees}`;
 }
 
+/** Everything that moves before the city updates and draws: the car, menu camera, tour, sound. */
+const fwd = new THREE.Vector3();
+function step(dt: number) {
+  if (game) {
+    if (mode === 'drive') game.update(dt, simTime + dt);
+    else {
+      game.idle(dt);
+      if (mode === 'menu') showroom(dt);
+      else if (mode === 'tour') tour?.update(dt);
+    }
+    camera.getWorldDirection(fwd);
+    const h = Math.hypot(fwd.x, fwd.z) || 1;
+    game.audio.updateWorld(camera.position.x, camera.position.z, fwd.x / h, fwd.z / h, city.traffic.cars, dt);
+  }
+  if (mode === 'free' && !mapMode) controls.update();
+}
+
 let last = performance.now();
 function loop() {
   const now = performance.now();
@@ -402,8 +476,7 @@ function loop() {
   frameMs = frameMs * 0.92 + (now - last) * 0.08;
   fpsAvg = 1000 / frameMs;
   last = now;
-  if (game && driving) game.update(dt, simTime + dt);
-  else if (!mapMode) controls.update();
+  step(dt);
   frame(dt);
   updatePerf(realDt);
   updateHud();
@@ -487,13 +560,35 @@ if (DRIVE) controls.enabled = false;
 document.getElementById('loading')!.remove();
 carReady.then(() => {
   if (game) {
-    applyUi();
-    game.update(0, simTime);
+    setMode(mode);
+    if (mode !== 'menu') game.update(0, simTime);
+    else showroom(0);
   }
   (window as any).__ready = true;
 });
 /** Automated runs: drive for some seconds without drawing, then pose the cameras for one frame. */
 (window as any).__driveFrame = (dt = 1 / 60) => { if (game) { game.update(dt, simTime); simTime += dt; } };
+/**
+ * Automated play: n whole frames of the game (car or menu or tour, the city's traffic and people,
+ * weather, sound) at a fixed dt, without drawing; then one drawn frame if draw is set. Real key
+ * presses from the test reach the game as usual.
+ */
+(window as any).__tick = (n = 1, dt = 1 / 60, draw = false) => {
+  for (let i = 0; i < n; i++) {
+    step(dt);
+    const last = draw && i === n - 1;
+    if (last) frame(dt);
+    else {
+      simTime += dt;
+      shared.uTime.value = simTime;
+      city.update(dt, simTime, camera.position);
+      updateWeather(dt);
+      rain.update(camera.position, quality.current.rain, dt);
+    }
+  }
+  return { mode, t: simTime };
+};
+(window as any).__mode = () => mode;
 if (params.get('loop') !== '0') loop();
 else frame(1 / 60);
 
