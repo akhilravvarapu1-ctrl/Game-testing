@@ -1,14 +1,12 @@
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { buildCity } from './city';
 import { buildRain } from './city/rain';
+import { createPost } from './render/post';
+import { shadowTexture } from './sim/traffic';
 import { updateDrawDistance } from './util/instancing';
-import { shared } from './city/materials';
+import { envRef, shared } from './city/materials';
 import { HALF, QUAY, RIVER, WALL } from './city/layout';
 
 const params = new URLSearchParams(location.search);
@@ -76,7 +74,7 @@ function neonEnvironment() {
   pm.dispose();
   return tex;
 }
-scene.environment = neonEnvironment();
+if (params.get('env') !== '0') scene.environment = envRef.tex = neonEnvironment();
 scene.environmentIntensity = 0.55;
 
 const hemi = new THREE.HemisphereLight(0x40507f, 0x0c0812, 0.65);
@@ -143,19 +141,19 @@ function setMapLook(on: boolean) {
   sky.visible = !on;
   city.traffic.visibleRadius = on ? 5000 : 450;
   city.people.visibleRadius = on ? 0 : 220;
-  bloom.strength = on ? 0.35 : 0.55;
+  bloom.strength = on ? 0.35 : 0.6;
+}
+function applyPostToggles() {
+  bloom.enabled = useBloom;
+  wet.enabled = useFx && !mapMode;
+  finish.enabled = useFx && !mapMode;
 }
 
 // ---------------------------------------------------------------- post-processing
-const composer = new EffectComposer(renderer);
-composer.setPixelRatio(renderer.getPixelRatio());
-composer.setSize(W, H);
-const renderPass = new RenderPass(scene, camera);
-composer.addPass(renderPass);
-const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.55, 0.35, 0.92);
-composer.addPass(bloom);
-composer.addPass(new OutputPass());
+const post = createPost(renderer, scene, camera, shared, { width: W, height: H, pixelRatio: renderer.getPixelRatio() });
+const { composer, renderPass, bloom, wet, finish } = post;
 let useBloom = params.get('bloom') !== '0';
+let useFx = params.get('fx') !== '0';
 
 // ---------------------------------------------------------------- the Halo GT, parked/driving in each street view
 const loader = new GLTFLoader();
@@ -166,7 +164,13 @@ const carReady = new Promise<void>((resolve) => {
       [-147.6, -246, 0],            // spire: right-hand lane, facing north
       [588, -1348.2, -Math.PI / 2], // bridge: eastbound on the arch bridge
     ];
+    const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, map: shadowTexture(), transparent: true, opacity: 0.9,
+                                                    depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6 });
     for (const [x, z, rot] of spots) {
+      const sh = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 5.4).rotateX(-Math.PI / 2), shadowMat);
+      sh.position.set(x, 0.02, z);
+      sh.rotation.y = rot;
+      scene.add(sh);
       const c = g.scene.clone(true);
       c.position.set(x, 0, z);
       c.rotation.y = rot;
@@ -278,8 +282,8 @@ function frame(dt: number) {
   const cam = mapMode ? mapCam : camera;
   renderPass.camera = cam;
   renderer.info.reset();
-  if (useBloom) composer.render();
-  else renderer.render(scene, cam);
+  applyPostToggles();
+  composer.render();
 }
 
 function updateHud() {
@@ -323,7 +327,8 @@ function loop() {
     sim += performance.now() - s0;
     renderPass.camera = mapMode ? mapCam : camera;
     renderer.info.reset();
-    if (useBloom) composer.render(); else renderer.render(scene, mapMode ? mapCam : camera);
+    applyPostToggles();
+    composer.render();
     cpu += performance.now() - t0;          // JS + WebGL command submission, before waiting for the GPU
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // forces the GPU to finish the frame
     times.push(performance.now() - t0);
@@ -357,6 +362,8 @@ function loop() {
   return rc.intersectObjects(scene.children, true).slice(0, 4).map((h) => `${h.object.name || h.object.type}#${h.instanceId ?? ''} d=${h.distance.toFixed(1)} p=${h.point.toArray().map((v) => v.toFixed(1))}`);
 };
 (window as any).__setBloom = (on: boolean) => (useBloom = on);
+(window as any).__setFx = (on: boolean) => (useFx = on);
+(window as any).__ssrDebug = (m: number) => post.wet.setDebug(m);
 (window as any).__warm = (seconds = 30) => {
   // run the simulation forward so traffic spreads out and queues at lights
   for (let i = 0; i < seconds * 10; i++) {

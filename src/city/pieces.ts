@@ -20,18 +20,25 @@ const trim = std(0x3a3b40, 0.6);
 const steel = std(0x2b2e33, 0.45, 0.6);
 
 export const facades = {
-  glass: facadeMaterial({ color: 0x0f1520, rough: 0.12, metal: 0.55, cell: [1.6, 3.8], frame: [0.07, 0.12], lit: 0.30,
-                          colA: 0xb5e6ff, colB: 0xfff0d0, strength: 1.5, glass: 0x070b12 }),
-  office: facadeMaterial({ color: 0x55565c, rough: 0.8, cell: [3.0, 3.6], frame: [0.03, 0.28], lit: 0.38,
-                           colA: 0xfff2da, colB: 0xcfe8ff, strength: 1.3 }),
+  glass: facadeMaterial({ color: 0x0f1520, rough: 0.12, metal: 0.55, cell: [1.6, 3.8], frame: [0.06, 0.1], lit: 0.30,
+                          colA: 0xb5e6ff, colB: 0xfff0d0, strength: 1.3, glass: 0x070b12,
+                          margin: 0.3, topMargin: 0.6, recess: 0.05 }),
+  office: facadeMaterial({ color: 0x55565c, rough: 0.8, cell: [3.0, 3.6], frame: [0.04, 0.26], lit: 0.38,
+                           colA: 0xfff2da, colB: 0xcfe8ff, strength: 1.2, margin: 0.9, topMargin: 1.6, recess: 0.18, bands: true }),
   podium: facadeMaterial({ color: 0x24252b, rough: 0.5, cell: [3.4, 4.6], frame: [0.05, 0.12], lit: 0.55,
-                           colA: 0xffc98a, colB: 0xbfe0ff, strength: 1.05 }),
+                           colA: 0xffc98a, colB: 0xbfe0ff, strength: 1.0, margin: 0.8, topMargin: 1.4, recess: 0.25 }),
   brick: facadeMaterial({ color: 0xffffff, rough: 0.85, cell: [3.2, 3.2], frame: [0.26, 0.2], lit: 0.42,
-                          colA: 0xffb060, colB: 0xff9fb8, strength: 1.35 }),
+                          colA: 0xffb060, colB: 0xff9fb8, strength: 1.25, zr: [-1, 0], margin: 0.7, topMargin: 1.4,
+                          recess: 0.2, doors: true, bands: true }),
+  brickTenement: facadeMaterial({ color: 0xffffff, rough: 0.85, cell: [3.2, 3.2], frame: [0.26, 0.2], lit: 0.42,
+                          colA: 0xffb060, colB: 0xff9fb8, strength: 1.25, zr: [-1, 0], topMul: 20.0, margin: 0.7,
+                          topMargin: 1.0, recess: 0.2, doors: true, bands: true }),
   shopUpper: facadeMaterial({ color: 0xffffff, rough: 0.85, cell: [2.8, 3.2], frame: [0.22, 0.22], lit: 0.45,
-                              colA: 0xffc070, colB: 0xffe0b0, strength: 1.25, y0: 4.4 }),
+                              colA: 0xffc070, colB: 0xffe0b0, strength: 1.2, y0: 4.4, zr: [-1, 0], margin: 0.6,
+                              topMargin: 1.2, recess: 0.18, bands: true }),
   warehouse: facadeMaterial({ color: 0x3d4046, rough: 0.75, metal: 0.2, cell: [7.0, 9.0], frame: [0.3, 0.72], lit: 0.25,
-                              colA: 0xffb347, colB: 0xffd27a, strength: 1.2, y0: 1.0 }),
+                              colA: 0xffb347, colB: 0xffd27a, strength: 1.1, y0: 1.0, topMul: 0.72, margin: 2.0,
+                              topMargin: 0.4, recess: 0.1 }),
 };
 
 /** Simple box shell: walls with material 0, roof with material 1. */
@@ -147,7 +154,7 @@ function tenement(): Piece {
     }
   }
   return new Piece('tenement', [
-    { geometry: body.build(), material: [facades.brick, roof], colorSlot: 0, scaleMask: [1, 0, 1] },
+    { geometry: body.build(), material: [facades.brickTenement, roof], colorSlot: 0, scaleMask: [1, 0, 1] },
     { geometry: balc.build(), material: [std(0x45464b, 0.8), std(0x9a9ca0, 0.5, 0.3)], scaleMask: [1, 0, 0] },
   ]);
 }

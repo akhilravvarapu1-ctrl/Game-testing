@@ -42,49 +42,121 @@ interface Car {
 const CAR_LEN = 5.0;
 
 // ------------------------------------------------------------------ car meshes
+/**
+ * Extrude a side profile (points as [z, y] in metres, front = +z) across the car's width with
+ * rounded (bevelled) edges, so bodies have soft shoulders instead of box corners.
+ */
+function extrudeProfile(pts: [number, number][], width: number, bevel: number) {
+  const shape = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(-z, y)));
+  const depth = Math.max(0.01, width - 2 * bevel);
+  const g = new THREE.ExtrudeGeometry(shape, {
+    depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.8, bevelSegments: 3, curveSegments: 4,
+  });
+  // shape x -> car -z, shape y -> y, extrusion -> car x (centred); a proper rotation, so faces stay outward
+  const m = new THREE.Matrix4().set(0, 0, 1, -depth / 2, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 0, 1);
+  g.applyMatrix4(m);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Bottom edge from the front to the rear, with a round arch over each wheel. */
+function archBottom(wheelZ: number, archR: number): [number, number][] {
+  const bottom: [number, number][] = [];
+  for (const wz of [wheelZ, -wheelZ]) {
+    bottom.push([wz + archR, 0.4]);
+    for (let k = 1; k < 8; k++) {
+      const a = (k / 8) * Math.PI;
+      bottom.push([wz + Math.cos(a) * archR, 0.34 + Math.sin(a) * (archR - 0.02)]);
+    }
+    bottom.push([wz - archR, 0.4]);
+  }
+  return bottom;
+}
+
 function carGeometry(kind: 'sedan' | 'hatch' | 'van' | 'taxi') {
   const body = new GeoBuilder();
   const lights = new GeoBuilder();
   const BODY: [number, number, number] = [1, 1, 1];
-  const GLASS: [number, number, number] = [0.04, 0.05, 0.07];
-  const TIRE: [number, number, number] = [0.03, 0.03, 0.03];
-  const TRIM: [number, number, number] = [0.12, 0.12, 0.13];
-  const L = kind === 'van' ? 4.9 : kind === 'hatch' ? 3.9 : 4.5;
-  const W = kind === 'van' ? 1.95 : 1.8;
+  const GLASS: [number, number, number] = [0.025, 0.03, 0.04];
+  const TIRE: [number, number, number] = [0.025, 0.025, 0.028];
+  const RIM: [number, number, number] = [0.32, 0.33, 0.36];
+  const TRIM: [number, number, number] = [0.06, 0.06, 0.07];
+  const L = kind === 'van' ? 4.9 : kind === 'hatch' ? 3.95 : 4.6;
+  const W = kind === 'van' ? 1.95 : kind === 'hatch' ? 1.74 : 1.82;
   const hl = L / 2;
+  const wheelZ = hl - (kind === 'hatch' ? 0.72 : kind === 'van' ? 0.8 : 0.88);
+  const archR = 0.4;
+  let beltRear = 0.98, beltFront = 0.95;
   body.color = BODY;
   if (kind === 'van') {
-    body.boxAt([0, 1.2, 0], [W, 1.8, L], 0);
+    // one tall rounded shell; glass band drawn as a separate inset shell
+    const top: [number, number][] = [[-hl + 0.02, 0.42], [-hl, 1.9], [-hl + 0.15, 2.02], [hl - 0.95, 2.02], [hl - 0.35, 1.35],
+                                     [hl - 0.05, 1.0], [hl, 0.42]];
+    body.add(extrudeProfile([...top, ...archBottom(wheelZ, archR)], W, 0.09));
     body.color = GLASS;
-    body.boxAt([0, 1.65, hl - 0.25], [W - 0.12, 0.65, 0.52], 0);
-    body.boxAt([0, 1.65, -0.2], [W + 0.02, 0.5, L - 1.4], 0);
+    body.add(extrudeProfile([[hl - 0.4, 1.32], [hl - 0.92, 1.95], [-hl + 0.3, 1.95], [-hl + 0.3, 1.32]], W + 0.012, 0.06));
+    beltRear = 1.3; beltFront = 1.3;
   } else {
-    body.boxAt([0, 0.6, 0], [W, 0.6, L], 0);
-    const cabL = kind === 'hatch' ? 2.2 : 2.3, cabZ = kind === 'hatch' ? -0.55 : -0.25;
+    const hatch = kind === 'hatch';
+    const lower: [number, number][] = hatch
+      ? [[-hl, 0.42], [-hl + 0.02, 0.98], [hl - 1.05, 0.98], [hl - 0.15, 0.8], [hl, 0.6], [hl + 0.02, 0.4]]
+      : [[-hl + 0.02, 0.42], [-hl - 0.02, 0.78], [-hl + 0.35, 0.98], [hl - 1.25, 0.96], [hl - 0.2, 0.8], [hl, 0.62], [hl + 0.02, 0.4]];
+    // build the outline counter-clockwise: top from rear to front, then the bottom with arches back to the rear
+    body.add(extrudeProfile([...lower, ...archBottom(wheelZ, archR)], W, 0.1));
+    // greenhouse (glass) and roof
+    const g0 = hatch ? -hl + 0.12 : -hl + 0.95, g1 = hatch ? hl - 1.05 : hl - 1.25;
+    const roof0 = hatch ? -hl + 0.2 : -hl + 1.55, roof1 = hatch ? hl - 1.85 : hl - 2.05;
     body.color = GLASS;
-    body.boxAt([0, 1.12, cabZ], [W - 0.14, 0.48, cabL], 0);
+    body.add(extrudeProfile([[g0, 0.97], [roof0, 1.42], [roof1, 1.44], [g1, 0.95]], W - 0.16, 0.07));
     body.color = BODY;
-    body.boxAt([0, 1.39, cabZ - 0.05], [W - 0.2, 0.07, cabL - 0.45], 0);
+    body.add(extrudeProfile([[roof0 + 0.05, 1.4], [roof0 + 0.08, 1.47], [roof1 - 0.05, 1.49], [roof1 - 0.12, 1.42]], W - 0.12, 0.05));
+    // pillars between the side windows
+    const bz = (roof0 + roof1) / 2;
+    body.boxAt([0, 1.2, bz], [W - 0.13, 0.5, 0.09], 0);
+    // mirrors
+    for (const sx of [-1, 1]) body.boxAt([sx * (W / 2 + 0.06), 1.02, g1 - 0.15], [0.14, 0.1, 0.18], 0);
   }
+  // grille, bumpers, sills
   body.color = TRIM;
-  body.boxAt([0, 0.38, hl - 0.02], [W - 0.05, 0.2, 0.1], 0);
-  body.boxAt([0, 0.38, -hl + 0.02], [W - 0.05, 0.2, 0.1], 0);
-  body.color = TIRE;
-  const wheelZ = hl - (kind === 'hatch' ? 0.75 : 0.85);
+  body.boxAt([0, 0.5, hl - 0.02], [W - 0.5, 0.16, 0.06], 0);
+  body.boxAt([0, 0.36, -hl + 0.04], [W - 0.2, 0.1, 0.05], 0);
+  // wheels: tyre + rim + hub
+  const wheelR = 0.34;
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    const m = new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(sx * (W / 2 - 0.08), 0.33, sz * wheelZ);
-    body.add(new THREE.CylinderGeometry(0.33, 0.33, 0.24, 10), 0, m);
+    const m = new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(sx * (W / 2 - 0.13), wheelR, sz * wheelZ);
+    body.color = TIRE;
+    body.add(new THREE.CylinderGeometry(wheelR, wheelR, 0.24, 16), 0, m);
+    body.color = RIM;
+    const mr = new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(sx * (W / 2 - 0.005), wheelR, sz * wheelZ);
+    body.add(new THREE.CylinderGeometry(0.21, 0.23, 0.02, 12), 0, mr);
   }
-  // lights: white at the front, red at the back
+  // lights: white at the front corners, a red bar and corner lamps at the back
   lights.color = [1, 0.95, 0.85];
-  for (const sx of [-1, 1]) lights.boxAt([sx * (W / 2 - 0.3), kind === 'van' ? 0.85 : 0.72, hl + 0.01], [0.38, 0.12, 0.04], 0);
-  lights.color = [1, 0.05, 0.06];
-  lights.boxAt([0, kind === 'van' ? 1.0 : 0.8, -hl - 0.01], [W - 0.25, 0.1, 0.04], 0);
+  for (const sx of [-1, 1]) lights.boxAt([sx * (W / 2 - 0.3), kind === 'van' ? 0.9 : 0.72, hl - 0.02], [0.4, 0.09, 0.06], 0);
+  lights.color = [1, 0.04, 0.05];
+  lights.boxAt([0, kind === 'van' ? 1.05 : 0.86, -hl + 0.01], [W - 0.3, 0.05, 0.05], 0);
+  for (const sx of [-1, 1]) lights.boxAt([sx * (W / 2 - 0.2), kind === 'van' ? 1.05 : 0.86, -hl + 0.01], [0.3, 0.12, 0.05], 0);
   if (kind === 'taxi') {
     lights.color = [1, 0.75, 0.15];
-    lights.boxAt([0, 1.55, -0.25], [0.55, 0.22, 0.3], 0);
+    lights.boxAt([0, 1.58, -0.35], [0.55, 0.16, 0.26], 0);
   }
+  void beltRear; void beltFront;
   return { body: body.build(), lights: lights.build() };
+}
+
+/** Soft dark rectangle for the contact shadow under a car (drawn on a canvas). */
+export function shadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 128;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(64, 128);
+  for (let y = 0; y < 128; y++) for (let x = 0; x < 64; x++) {
+    const dx = Math.max(0, Math.abs(x - 31.5) - 18) / 14, dy = Math.max(0, Math.abs(y - 63.5) - 46) / 18;
+    const a = Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy));
+    img.data[(y * 64 + x) * 4 + 3] = Math.round(255 * a * a);
+  }
+  g.putImageData(img, 0, 0);
+  return new THREE.CanvasTexture(c);
 }
 
 const PAINT = [0x1a1c22, 0x2b2f38, 0xb9bcc2, 0xe8e8ea, 0x5b0f16, 0x14254a, 0x0f4a4a, 0x3a3f46, 0x6a5a3a, 0x30123a].map((c) => new THREE.Color(c));
@@ -94,6 +166,8 @@ export class Traffic {
   lanes: Lane[] = [];
   cars: Car[] = [];
   private meshes: { body: THREE.InstancedMesh; lights: THREE.InstancedMesh }[] = [];
+  private shadows!: THREE.InstancedMesh;
+  private beams!: THREE.InstancedMesh;
   private layout: Layout;
   private rng: Rng;
   private tmp = new THREE.Matrix4();
@@ -125,6 +199,40 @@ export class Traffic {
       body.setColorAt(0, new THREE.Color());
       this.meshes.push({ body, lights });
     }
+    // soft contact shadows under every car, and headlight beams on the wet road
+    const shadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    this.shadows = new THREE.InstancedMesh(shadowGeo, new THREE.MeshBasicMaterial({
+      color: 0x000000, map: shadowTexture(), transparent: true, opacity: 0.85, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -6,
+    }), count);
+    const beamGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0, 0, 0.5);
+    const beamTex = (() => {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 128;
+      const g = c.getContext('2d')!;
+      const img = g.createImageData(64, 128);
+      for (let y = 0; y < 128; y++) for (let x = 0; x < 64; x++) {
+        const v = y / 127, spread = 0.25 + 0.75 * v;
+        const u = Math.abs(x - 31.5) / 31.5 / spread;
+        const a = Math.max(0, 1 - u * u) * Math.pow(1 - v, 1.6) * Math.min(1, v * 8);
+        const i = (y * 64 + x) * 4;
+        img.data[i] = img.data[i + 1] = img.data[i + 2] = 255; img.data[i + 3] = Math.round(255 * a);
+      }
+      g.putImageData(img, 0, 0);
+      return new THREE.CanvasTexture(c);
+    })();
+    const beamMat = new THREE.MeshBasicMaterial({ map: beamTex, transparent: true, depthWrite: false, toneMapped: false,
+      blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -8 });
+    beamMat.color.setRGB(0.55, 0.5, 0.42);
+    this.beams = new THREE.InstancedMesh(beamGeo, beamMat, count);
+    for (const m of [this.shadows, this.beams]) {
+      m.frustumCulled = false;
+      m.count = 0;
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      parent.add(m);
+    }
+    this.shadows.name = 'car shadows';
+    this.beams.name = 'headlight beams';
     this.spawn(count);
   }
 
@@ -291,6 +399,7 @@ export class Traffic {
     }
     // pose + upload the cars near the camera
     const counts = [0, 0, 0, 0];
+    let ns = 0;
     const r2 = this.visibleRadius * this.visibleRadius;
     const pos = new THREE.Vector3();
     const scl = new THREE.Vector3(1, 1, 1);
@@ -317,7 +426,21 @@ export class Traffic {
       m.body.setMatrixAt(i, this.tmp);
       m.lights.setMatrixAt(i, this.tmp);
       m.body.setColorAt(i, c.color);
+      // shadow slightly larger than the car; beams reach ~14 m ahead
+      const len = c.variant === 2 ? 4.9 : c.variant === 1 ? 3.95 : 4.6;
+      scl.set(2.5, 1, len + 0.9);
+      pos.set(c.x, 0.02, c.z);
+      this.tmp.compose(pos, this.q, scl);
+      this.shadows.setMatrixAt(ns++, this.tmp);
+      scl.set(4.2, 1, 14);
+      pos.set(c.x + Math.sin(c.heading) * len * 0.45, 0.03, c.z + Math.cos(c.heading) * len * 0.45);
+      this.tmp.compose(pos, this.q, scl);
+      this.beams.setMatrixAt(ns - 1, this.tmp);
+      scl.set(1, 1, 1);
     }
+    this.shadows.count = this.beams.count = ns;
+    this.shadows.instanceMatrix.needsUpdate = true;
+    this.beams.instanceMatrix.needsUpdate = true;
     this.visible = 0;
     this.meshes.forEach((m, k) => {
       m.body.count = m.lights.count = counts[k];

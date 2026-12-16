@@ -12,7 +12,7 @@ npm run build      # type-check and build to dist/
 
 The buttons at the top right jump between views: Lantern Market, Spire Row, the arch bridge and waterfall, Harbor Works, an overview and the top-down map. Drag to pan, right-drag to orbit and scroll to zoom. The HUD at the top left shows FPS, draw calls, triangles and live counts.
 
-URL options: `?view=market|spire|bridge|harbor|overview|map`, `?bloom=0`, `?rain=0`, `?cars=2000`.
+URL options: `?view=market|spire|bridge|harbor|overview|map`, `?bloom=0`, `?fx=0` (no wet reflections or camera finish), `?rain=0`, `?cars=2000`.
 
 ## The city (`src/city`, `src/sim`)
 
@@ -26,7 +26,21 @@ URL options: `?view=market|spire|bridge|harbor|overview|map`, `?bloom=0`, `?rain
 | Lit windows | Computed in the facade shader from world position, so stretched pieces keep real-size windows |
 | Signs | 64 made-up shop names drawn on canvas atlases; a few flicker |
 | Traffic | 1,400 cars on 2,304 lanes; they follow lanes, turn on Bézier curves, obey signals and keep their distance |
-| People | About 9,900 walkers on the sidewalks (walk cycle in the vertex shader, umbrellas); the nearest 2,500 are drawn |
+| People | Walkers on the sidewalks with rounded bodies, coats, hair and scalloped umbrellas (walk cycle in the vertex shader); the nearest 1,800 are drawn |
 | Speed | Small props use 250 m chunks and a draw distance; the far plane matches the fog; rain runs entirely on the GPU |
+
+## Making it look real (`src/render/post.ts`, `src/city/materials.ts`)
+
+| What | How |
+| --- | --- |
+| Smooth edges | The scene renders into a 4× multisampled HDR target, so edges are anti-aliased; tone mapping and bloom run on the full range |
+| Wet streets | A screen-space pass finds flat ground and water, mirrors the view ray and marches it through the depth buffer. Hits are reflected with Fresnel, smeared vertically like light on wet asphalt, rippled by rain and strongest in noise-shaped puddles. Wet ground is darkened; rays that leave the screen reflect the night sky |
+| Windows | Each window is recessed into the wall (parallax) and shows a room behind it (interior mapping: back wall, floor, ceiling and side walls), with curtains, blinds, mullions, the odd flickering TV and ground-floor doors |
+| Walls | Fine noise, grime streaks under sills, slab lines, worn and lighter corners, a darker wet base and uneven light from the street |
+| Roads | Asphalt grain, repair patches, cracks and puddles; worn lane paint; paving slabs on sidewalks |
+| Cars | Rounded, bevelled bodies with wheel arches, a glass cabin, mirrors, rims, soft contact shadows and headlight beams on the road |
+| Street furniture | Trees with noisy leaf clusters lit from below by the lamps, paper lanterns on sagging wires, soft light cones under the lamps in the rain |
+| Waterfall | Streaks that stretch as the water speeds up, ragged edges, rock ribs that split it into strands, spray and floodlights |
+| Camera | Slight lens fringing at the edges, vignette and film grain |
 
 Pictures: `docs/city/`. The car (Halo GT) is built in Blender by `tools/blender/` (see that README).

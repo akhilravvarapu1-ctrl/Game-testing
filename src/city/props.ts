@@ -34,27 +34,127 @@ function poolPiece() {
     map: radialTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
     polygonOffset: true, polygonOffsetFactor: -4,
   });
-  mat.color.setScalar(0.4);
+  mat.color.setScalar(0.24);
   return new Piece('light pools', [{ geometry: geo, material: mat, colorSlot: 0 }]);
 }
 
+/**
+ * Tree: a forked trunk and a crown of several lumpy leaf clusters. The leaf shader cuts a ragged,
+ * see-through edge from 3D noise (alpha test), varies the green, darkens the inside of the crown
+ * and lets the street lamps light the underside.
+ */
 function treePiece() {
   const trunk = new GeoBuilder();
-  trunk.add(new THREE.CylinderGeometry(0.12, 0.2, 3.4, 6), 0, new THREE.Matrix4().makeTranslation(0, 1.7, 0));
+  trunk.add(new THREE.CylinderGeometry(0.1, 0.19, 3.6, 7), 0, new THREE.Matrix4().makeTranslation(0, 1.8, 0));
+  const branch = (rx: number, rz: number, y: number) =>
+    trunk.add(new THREE.CylinderGeometry(0.04, 0.08, 1.8, 5), 0,
+      new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, 0, rz)).setPosition(Math.sin(rz) * -0.7, y + 0.75, Math.sin(rx) * 0.7));
+  branch(0.5, 0.2, 3.0); branch(-0.4, -0.5, 3.2); branch(0.1, 0.7, 3.4);
   const crown = new GeoBuilder();
-  crown.add(new THREE.IcosahedronGeometry(2.1, 1), 0, new THREE.Matrix4().makeScale(1, 0.85, 1).setPosition(0, 4.6, 0));
-  crown.add(new THREE.IcosahedronGeometry(1.4, 0), 0, new THREE.Matrix4().makeTranslation(0.7, 5.8, 0.3));
+  const blobs: [number, number, number, number][] = [
+    [0, 4.9, 0, 1.75], [0.9, 4.5, 0.4, 1.25], [-0.85, 4.6, -0.3, 1.3], [0.2, 5.6, -0.6, 1.2], [-0.3, 5.5, 0.7, 1.15], [0.4, 4.2, -0.8, 1.0],
+  ];
+  blobs.forEach(([x, y, z, r], i) => {
+    const g = new THREE.IcosahedronGeometry(r, 2);
+    const p = g.attributes.position;
+    for (let k = 0; k < p.count; k++) {
+      const vx = p.getX(k), vy = p.getY(k), vz = p.getZ(k);
+      const n = Math.sin(vx * 3.1 + i) * Math.sin(vy * 2.7 + i * 2) * Math.sin(vz * 3.3 - i);
+      const f = 1 + 0.16 * n;
+      p.setXYZ(k, vx * f, vy * f * 0.85, vz * f);
+    }
+    g.computeVertexNormals();
+    crown.add(g, 0, new THREE.Matrix4().makeTranslation(x, y, z));
+  });
+  const leaf = std(0xffffff, 0.8, 0, { side: THREE.DoubleSide });
+  leaf.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTW; varying float vTH;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vec4 tw = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          tw = instanceMatrix * tw;
+        #endif
+        vTW = (modelMatrix * tw).xyz; vTH = transformed.y;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vTW; varying float vTH;
+        float lH(vec3 p){ p = fract(p * 0.3183 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+        float lN(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(lH(i), lH(i + vec3(1,0,0)), f.x), mix(lH(i + vec3(0,1,0)), lH(i + vec3(1,1,0)), f.x), f.y),
+                     mix(mix(lH(i + vec3(0,0,1)), lH(i + vec3(1,0,1)), f.x), mix(lH(i + vec3(0,1,1)), lH(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
+      .replace('#include <alphatest_fragment>', `
+        float leaves = lN(vTW * 2.6) * 0.6 + lN(vTW * 7.0) * 0.4;
+        float facing = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+        if (leaves < 0.62 - 0.42 * facing) discard;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float lv = lN(vTW * 1.3);
+        diffuseColor.rgb *= (0.55 + 0.7 * lv) * mix(0.45, 1.0, smoothstep(3.6, 6.2, vTH));`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.8, 0.55) * 0.55 * (1.0 - smoothstep(3.4, 5.0, vTH));`);
+  };
+  leaf.customProgramCacheKey = () => 'leaf';
   return new Piece('trees', [
     { geometry: trunk.build(), material: std(0x2a1f18, 0.9) },
-    { geometry: crown.build(), material: std(0xffffff, 0.85, 0, { flatShading: true, emissive: 0x0b1a10 }), colorSlot: 0 },
+    { geometry: crown.build(), material: leaf, colorSlot: 0 },
   ]);
 }
 
+/** Paper lantern: glowing body with darker ribs, caps and a bright core. */
 function lanternPiece() {
   const g = new GeoBuilder();
-  g.add(new THREE.CylinderGeometry(0.17, 0.17, 0.44, 6), 0);
-  g.add(new THREE.CylinderGeometry(0.23, 0.23, 0.3, 6, 1, true), 0);
-  return new Piece('lanterns', [{ geometry: g.build(), material: glow(0xffffff, 1.8), colorSlot: 0 }]);
+  const body = new THREE.SphereGeometry(0.24, 10, 8);
+  body.scale(1, 1.2, 1);
+  g.add(body, 0);
+  const cap = new GeoBuilder();
+  cap.add(new THREE.CylinderGeometry(0.11, 0.13, 0.07, 8), 0, new THREE.Matrix4().makeTranslation(0, 0.3, 0));
+  cap.add(new THREE.CylinderGeometry(0.13, 0.11, 0.07, 8), 0, new THREE.Matrix4().makeTranslation(0, -0.3, 0));
+  const mat = glow(0xffffff, 1.6);
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLan; varying vec3 vLanN; varying vec3 vLanV;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvLan = position; vLanN = normalize(normalMatrix * normal); vLanV = -mvPosition.xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLan; varying vec3 vLanN; varying vec3 vLanV;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float ribs = 0.55 + 0.45 * smoothstep(0.0, 0.25, abs(fract(vLan.y * 11.0) - 0.5));
+        float core = pow(abs(dot(normalize(vLanN), normalize(vLanV))), 1.5);
+        diffuseColor.rgb *= ribs * (0.35 + 0.9 * core) * (1.0 - 0.5 * smoothstep(0.18, 0.29, abs(vLan.y)));`);
+  };
+  mat.customProgramCacheKey = () => 'lantern';
+  return new Piece('lanterns', [
+    { geometry: g.build(), material: mat, colorSlot: 0 },
+    { geometry: cap.build(), material: std(0x1a1210, 0.6) },
+  ]);
+}
+
+/**
+ * Light cone under a street lamp: rain and mist catching the light. An open cone, additive,
+ * brightest at the lamp and at its centre line, fading towards the ground and its edges.
+ */
+function lightConePiece() {
+  const geo = new THREE.CylinderGeometry(0.08, 1, 1, 20, 1, true).translate(0, -0.5, 0);
+  const mat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+                                            toneMapped: false, side: THREE.DoubleSide });
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vCy; varying vec3 vCn; varying vec3 vCv;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vCy = -position.y;
+        vec3 cn = normal;
+        #ifdef USE_INSTANCING
+          cn = mat3(instanceMatrix) * cn;
+        #endif
+        vCn = normalize(normalMatrix * cn); vCv = -mvPosition.xyz;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vCy; varying vec3 vCn; varying vec3 vCv;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        float edge = pow(abs(dot(normalize(vCn), normalize(vCv))), 2.0);
+        float fall = (1.0 - vCy) * (1.0 - vCy) * smoothstep(0.0, 0.08, vCy);
+        diffuseColor.rgb *= edge * fall * 0.22;`);
+  };
+  mat.customProgramCacheKey = () => 'lightcone';
+  return new Piece('light cones', [{ geometry: geo, material: mat, colorSlot: 0 }]);
 }
 
 export function buildProps(layout: Layout, plazas: Plaza[], rng: Rng, parent: THREE.Object3D) {
@@ -62,8 +162,10 @@ export function buildProps(layout: Layout, plazas: Plaza[], rng: Rng, parent: TH
   const pools = poolPiece();
   const trees = treePiece();
   const lanterns = lanternPiece();
+  const cones = lightConePiece();
+  const wire: number[] = [];
   // small props use 250 m chunks and are only drawn near the camera
-  for (const [p, d] of [[lamps, 650], [pools, 420], [trees, 650], [lanterns, 320]] as const) {
+  for (const [p, d] of [[lamps, 650], [pools, 420], [trees, 650], [lanterns, 320], [cones, 280]] as const) {
     p.chunk = 250;
     p.drawDistance = d;
   }
@@ -90,6 +192,8 @@ export function buildProps(layout: Layout, plazas: Plaza[], rng: Rng, parent: TH
         const rot = Math.atan2(armX, armZ);
         lamps.place(x, SIDEWALK_Y, z, rot, k, k, k, [new THREE.Color(L.color)]);
         pools.place(x + armX * 2.55 * k, 0.03, z + armZ * 2.55 * k, 0, L.pool, 1, L.pool, [new THREE.Color(L.color)]);
+        cones.place(x + armX * 2.55 * k, SIDEWALK_Y + 8.68 * k, z + armZ * 2.55 * k, 0, L.pool * 0.62, 8.68 * k + SIDEWALK_Y, L.pool * 0.62,
+                    [new THREE.Color(L.color)]);
         // boulevard trees between the lamps on Spire Row main roads
         if (d === 'spire' && s.main && !s.bridge) {
           const [tx, tz] = at(t + spec.spacing / 2, side * (s.hw + 2.9));
@@ -100,13 +204,21 @@ export function buildProps(layout: Layout, plazas: Plaza[], rng: Rng, parent: TH
     // lantern strings across Lantern Market side streets
     if (!s.main && midD === 'market') {
       for (let t = a + 4; t < b; t += 13) {
-        const span = s.hw + 2.0;
+        // a sagging wire from facade to facade, lanterns hanging from it
+        const span = s.hw + 2.0, ends = s.hw + 3.4;
+        const wy = (o: number) => 7.75 - 1.1 * (1 - (o / ends) ** 2);
+        let prev: [number, number, number] | null = null;
+        for (let k = 0; k <= 16; k++) {
+          const o = -ends + (2 * ends * k) / 16;
+          const [x, z] = at(t, o);
+          const cur: [number, number, number] = [x, wy(o), z];
+          if (prev) wire.push(...prev, ...cur);
+          prev = cur;
+        }
         for (let k = 0; k <= 5; k++) {
-          const u = k / 5;
-          const off = -span + 2 * span * u;
-          const sag = 1.1 * (1 - (2 * u - 1) ** 2);
+          const off = -span + 2 * span * (k / 5);
           const [x, z] = at(t, off);
-          lanterns.place(x, 7.2 - sag, z, 0, 1, 1, 1, [r.pick(lanternCols)]);
+          lanterns.place(x, wy(off) - 0.42, z, 0, 1, 1, 1, [r.pick(lanternCols)]);
         }
       }
     }
@@ -127,6 +239,7 @@ export function buildProps(layout: Layout, plazas: Plaza[], rng: Rng, parent: TH
       const x = RIVER.x + side * (RIVER.half + 2.5);
       for (let z = bl.z0 + 6; z < bl.z1 - 6; z += 22) {
         lamps.place(x, SIDEWALK_Y, z, Math.atan2(side, 0) + Math.PI, 0.7, 0.7, 0.7, [new THREE.Color(LAMP.river.color)]);
+        cones.place(x - side * 1.8, SIDEWALK_Y + 6.1, z, 0, 4.5, 6.1, 4.5, [new THREE.Color(LAMP.river.color)]);
         pools.place(x - side * 1.8, 0.2, z, 0, 7, 1, 7, [new THREE.Color(LAMP.river.color)]);
       }
     }
@@ -140,7 +253,12 @@ export function buildProps(layout: Layout, plazas: Plaza[], rng: Rng, parent: TH
   }
 
   const signals = buildSignals(layout);
-  for (const p of [lamps, pools, trees, lanterns]) p.build(parent);
+  for (const p of [lamps, pools, trees, lanterns, cones]) p.build(parent);
+  const wireGeo = new THREE.BufferGeometry();
+  wireGeo.setAttribute('position', new THREE.Float32BufferAttribute(wire, 3));
+  const wires = new THREE.LineSegments(wireGeo, new THREE.LineBasicMaterial({ color: 0x1a1a1e }));
+  wires.name = 'lantern wires';
+  parent.add(wires);
   signals.poles.build(parent);
   parent.add(signals.heads);
   return {

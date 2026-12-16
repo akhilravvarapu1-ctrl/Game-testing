@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { QuadSoup } from '../util/geo';
-import { asphaltMaterial, std } from './materials';
+import { asphaltMaterial, markingMaterial, pavingMaterial } from './materials';
 import { Layout, RIVER, Segment, laneSide } from './layout';
 
 const WHITE: [number, number, number] = [0.85, 0.86, 0.88];
@@ -90,12 +90,12 @@ export function buildRoads(layout: Layout, parent: THREE.Object3D) {
 
   const roadMesh = new THREE.Mesh(asphalt.build(), asphaltMaterial());
   roadMesh.name = 'roads';
-  const markMat = std(0xffffff, 0.55, 0, { vertexColors: true, emissive: 0x222222 });
+  const markMat = markingMaterial();
   markMat.polygonOffset = true;
   markMat.polygonOffsetFactor = -2;
   const markMesh = new THREE.Mesh(marks.build(), markMat);
   markMesh.name = 'lane markings';
-  const walkMesh = new THREE.Mesh(walks.build(), std(0x2b2c31, 0.55, 0, { vertexColors: true }));
+  const walkMesh = new THREE.Mesh(walks.build(), pavingMaterial());
   walkMesh.name = 'sidewalks';
   for (const m of [roadMesh, markMesh, walkMesh]) {
     m.matrixAutoUpdate = false;

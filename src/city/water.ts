@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { GeoBuilder } from '../util/geo';
 import { BRIDGES_Z, HALF, Layout, MAIN_HW, QUAY, RIVER, SIGNATURE_BRIDGE_Z, WALL, WATERFALL } from './layout';
-import { glow, radialTexture, shared, std } from './materials';
+import { envRef, glow, radialTexture, shared, std } from './materials';
 
 /** Rippling water: glossy dark surface with animated normals from world-space noise. */
 function waterMaterial() {
-  const m = new THREE.MeshStandardMaterial({ color: 0x050c14, roughness: 0.06, metalness: 0.1 });
+  const m = new THREE.MeshStandardMaterial({ color: 0x050c14, roughness: 0.06, metalness: 0.1, envMap: envRef.tex, envMapIntensity: 0.04 });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = shared.uTime;
     sh.vertexShader = sh.vertexShader
@@ -28,7 +28,7 @@ function waterMaterial() {
         float hx = wN(q + vec2(e, 0.0)) + 0.5 * wN((q + vec2(e, 0.0)) * 2.7 + 3.1);
         float hz = wN(q + vec2(0.0, e)) + 0.5 * wN((q + vec2(0.0, e)) * 2.7 + 3.1);
         float wDist = length(vWWPos - cameraPosition);
-        vec3 wp = vec3(h0 - hx, 0.0, h0 - hz) * 0.45 / (1.0 + wDist / 60.0);
+        vec3 wp = vec3(h0 - hx, 0.0, h0 - hz) * 0.25 / (1.0 + wDist / 60.0);
         normal = normalize(normal + (viewMatrix * vec4(wp, 0.0)).xyz);`);
   };
   m.customProgramCacheKey = () => 'water';
@@ -70,13 +70,13 @@ function waterfallMaterial() {
       float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
         return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
       void main() {
-        float fall = uTime * 2.2;
-        float acc = 1.0 + 1.2 * (1.0 - vUv.y);               // water speeds up as it falls
-        // long vertical ribbons (stretched noise) sliding down, with finer threads on top
-        vec2 p = vec2(vUv.x * 55.0, vUv.y * 0.9 + fall * acc * 0.35);
-        float ribbons = n(p) * 0.65 + n(vec2(p.x * 2.3 + 7.0, p.y * 1.4)) * 0.35;
-        float threads = n(vec2(vUv.x * 240.0, vUv.y * 4.0 + fall * acc * 1.2));
-        float streak = smoothstep(0.3, 0.85, ribbons) * (0.7 + 0.3 * threads);
+        // a parcel of water falls d ~ t^2, so the pattern scrolls in sqrt(fall depth): streaks stretch as they speed up
+        float yy = 1.0 - vUv.y;
+        float tau = sqrt(yy + 0.02) * 6.0 - uTime * 0.9;
+        vec2 p = vec2(vUv.x * 70.0, tau * 1.6);
+        float ribbons = n(p) * 0.6 + n(vec2(p.x * 2.1 + 7.0, tau * 2.6)) * 0.4;
+        float threads = n(vec2(vUv.x * 260.0, tau * 7.0));
+        float streak = smoothstep(0.3, 0.85, ribbons) * (0.65 + 0.35 * threads);
         float foamBottom = smoothstep(0.3, 0.0, vUv.y) * (0.6 + 0.4 * n(vec2(vUv.x * 30.0, uTime * 1.5)));
         float lip = smoothstep(0.93, 1.0, vUv.y);
         vec3 deep = vec3(0.02, 0.09, 0.13);
@@ -84,7 +84,7 @@ function waterfallMaterial() {
         vec3 col = mix(deep, white, clamp(streak * 0.8 + foamBottom * 0.9 + lip * 0.6, 0.0, 1.0));
         col *= 1.1 + 0.6 * smoothstep(0.5, 0.0, vUv.y);
         // ragged sides: the curtain thins out irregularly towards the rock
-        float rag = 0.08 + 0.07 * n(vec2(vUv.y * 9.0 + fall * 0.3, 3.0));
+        float rag = 0.08 + 0.07 * n(vec2(vUv.y * 9.0 + uTime * 0.2, 3.0));
         float edge = smoothstep(0.0, rag, vUv.x) * smoothstep(1.0, 1.0 - rag, vUv.x);
         edge *= 0.55 + 0.45 * smoothstep(0.2, 0.6, ribbons + 0.3 * (1.0 - vUv.y));
         // two rock ribs split the curtain into three strands of different widths

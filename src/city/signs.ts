@@ -204,7 +204,12 @@ export function buildSigns(fronts: Frontage[], rng: Rng, parent: THREE.Object3D)
       const i = rng.int(0, 63);
       const h = 5.2, w = 1.3;
       const x = f.x + f.nx * (w / 2 + 0.25), z = f.z + f.nz * (w / 2 + 0.25);
-      blade.place(x, f.y, z, rot + Math.PI / 2, w, h, 1, [], [(i % 16) / 16, 1 - (Math.floor(i / 16) + 1) / 4, 1 / 16, 1 / 4]);
+      // one glowing panel on each face of the housing, each reading the right way round
+      const cell = [(i % 16) / 16, 1 - (Math.floor(i / 16) + 1) / 4, 1 / 16, 1 / 4];
+      for (const sd of [1, -1]) {
+        const a = rot + sd * Math.PI / 2;
+        blade.place(x + Math.sin(a) * 0.075, f.y, z + Math.cos(a) * 0.075, a, w, h, 1, [], cell);
+      }
       housing.place(x, f.y, z, rot + Math.PI / 2, w + 0.15, h + 0.15, 0.12);
       housing.place(f.x + f.nx * 0.12, f.y + h / 2 - 0.4, f.z + f.nz * 0.12, rot, 0.12, 0.12, 0.5);
     } else {
@@ -215,5 +220,5 @@ export function buildSigns(fronts: Frontage[], rng: Rng, parent: THREE.Object3D)
     }
   }
   for (const p of [shop, blade, bill, housing]) p.build(parent);
-  return { count: shop.count + blade.count + bill.count, atlases: [hAtlas, vAtlas, bAtlas] };
+  return { count: shop.count + blade.count / 2 + bill.count, atlases: [hAtlas, vAtlas, bAtlas] };
 }

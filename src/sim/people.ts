@@ -15,35 +15,61 @@ interface Walker {
   umbColor: THREE.Color;
 }
 
-/** Low-poly person; legs and arms swing in the vertex shader (aSwing = amplitude/sign, aPivot = joint height). */
+/**
+ * Person built from rounded parts (capsules, a tapered coat, a head with hair) instead of boxes;
+ * legs and arms swing in the vertex shader (aSwing = amplitude/sign, aPivot = joint height).
+ */
 function personGeometry() {
   const g = new GeoBuilder(['aSwing', 'aPivot', 'aKeep']);
   const set = (swing: number, pivot: number, keep: number, col: [number, number, number]) => {
     g.extra = { aSwing: swing, aPivot: pivot, aKeep: keep };
     g.color = col;
   };
-  const PANTS: [number, number, number] = [0.08, 0.08, 0.1];
-  set(1, 0.9, 1, PANTS);
-  g.boxAt([-0.1, 0.45, 0], [0.15, 0.9, 0.17], 0);
-  set(-1, 0.9, 1, PANTS);
-  g.boxAt([0.1, 0.45, 0], [0.15, 0.9, 0.17], 0);
+  const T = (x: number, y: number, z: number) => new THREE.Matrix4().makeTranslation(x, y, z);
+  const PANTS: [number, number, number] = [0.07, 0.07, 0.09];
+  const SHOE: [number, number, number] = [0.03, 0.03, 0.03];
+  const SKIN: [number, number, number] = [0.72, 0.55, 0.44];
+  const HAIR: [number, number, number] = [0.04, 0.03, 0.03];
+  for (const sx of [-1, 1]) {
+    set(sx, 0.92, 1, PANTS);
+    g.add(new THREE.CapsuleGeometry(0.068, 0.72, 2, 7), 0, T(sx * 0.095, 0.5, 0));
+    set(sx, 0.92, 1, SHOE);
+    g.add(new THREE.CapsuleGeometry(0.055, 0.12, 2, 6), 0, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(sx * 0.095, 0.06, 0.05));
+  }
+  // coat: tapered, slightly flattened front-to-back, with rounded shoulders
   set(0, 0, 0, [1, 1, 1]);
-  g.boxAt([0, 1.2, 0], [0.42, 0.62, 0.24], 0);
-  set(-0.8, 1.45, 0, [1, 1, 1]);
-  g.boxAt([-0.27, 1.17, 0], [0.1, 0.58, 0.12], 0);
-  set(0.8, 1.45, 0, [1, 1, 1]);
-  g.boxAt([0.27, 1.17, 0], [0.1, 0.58, 0.12], 0);
-  set(0, 0, 1, [0.78, 0.6, 0.48]);
-  g.boxAt([0, 1.66, 0], [0.2, 0.25, 0.22], 0);
-  set(0, 0, 1, [0.05, 0.04, 0.04]);
-  g.boxAt([0, 1.8, -0.01], [0.22, 0.06, 0.24], 0);
+  g.add(new THREE.CylinderGeometry(0.2, 0.235, 0.72, 10), 0, new THREE.Matrix4().makeScale(1, 1, 0.68).setPosition(0, 1.12, 0));
+  g.add(new THREE.SphereGeometry(0.2, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2), 0, new THREE.Matrix4().makeScale(1.02, 0.45, 0.7).setPosition(0, 1.47, 0));
+  for (const sx of [-1, 1]) {
+    set(-sx * 0.8, 1.45, 0, [1, 1, 1]);
+    g.add(new THREE.CapsuleGeometry(0.052, 0.5, 2, 6), 0, T(sx * 0.245, 1.18, 0));
+    set(-sx * 0.8, 1.45, 1, SKIN);
+    g.add(new THREE.SphereGeometry(0.045, 6, 4), 0, T(sx * 0.245, 0.88, 0.01));
+  }
+  set(0, 0, 1, SKIN);
+  g.add(new THREE.CylinderGeometry(0.045, 0.05, 0.1, 6), 0, T(0, 1.53, 0));
+  g.add(new THREE.SphereGeometry(0.105, 10, 7), 0, new THREE.Matrix4().makeScale(0.92, 1.08, 1).setPosition(0, 1.65, 0.005));
+  set(0, 0, 1, HAIR);
+  g.add(new THREE.SphereGeometry(0.11, 10, 5, 0, Math.PI * 2, 0, Math.PI * 0.55), 0, new THREE.Matrix4().makeScale(0.95, 1.05, 1.04).setPosition(0, 1.665, -0.012));
   return g.build();
 }
 
+/** Umbrella: a domed canopy with eight panels and ribs, a shaft and a handle. */
 function umbrellaGeometry() {
   const g = new GeoBuilder();
-  g.add(new THREE.ConeGeometry(0.62, 0.32, 8, 1, true), 0, new THREE.Matrix4().makeTranslation(0, 2.12, 0.05));
-  g.add(new THREE.CylinderGeometry(0.012, 0.012, 0.75, 4), 1, new THREE.Matrix4().makeTranslation(0.0, 1.75, 0.05));
+  const canopy = new THREE.SphereGeometry(0.62, 16, 4, 0, Math.PI * 2, 0, Math.PI * 0.36);
+  // pull the edge of every second panel seam in a little: scalloped panels like real fabric between ribs
+  const p = canopy.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), z = p.getZ(i), y = p.getY(i);
+    const a = Math.atan2(z, x);
+    const k = 1 - 0.035 * (0.5 + 0.5 * Math.cos(a * 8)) * (1 - y / 0.62);
+    p.setXYZ(i, x * k, y, z * k);
+  }
+  canopy.computeVertexNormals();
+  g.add(canopy, 0, new THREE.Matrix4().makeScale(1, 0.62, 1).setPosition(0, 1.84, 0.05));
+  g.add(new THREE.CylinderGeometry(0.008, 0.008, 0.82, 4), 1, new THREE.Matrix4().makeTranslation(0.0, 1.62, 0.05));
+  g.add(new THREE.SphereGeometry(0.02, 4, 3), 1, new THREE.Matrix4().makeTranslation(0.0, 2.24, 0.05));
   return g.build();
 }
 
@@ -81,7 +107,7 @@ export class People {
   private umb: THREE.InstancedMesh;
   private walkAttr: THREE.InstancedBufferAttribute;
   visibleRadius = 220;
-  maxVisible = 2500;
+  maxVisible = 1800;
   visible = 0;
 
   constructor(layout: Layout, rng: Rng, parent: THREE.Object3D) {

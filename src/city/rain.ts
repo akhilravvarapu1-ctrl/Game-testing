@@ -32,7 +32,7 @@ export function buildRain(count = 14000, box = new THREE.Vector3(90, 46, 90)) {
         // wrap into a box centred on the camera
         vec3 o = uCam - uBox * 0.5;
         p = o + mod(p - o, uBox);
-        p.y -= aEnd * 0.9;                                 // streak length
+        p.y -= aEnd * (0.55 + fract(position.z * 3.1) * 0.35);     // streak length
         p.x -= aEnd * 0.07;
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         float d = length(mv.xyz);
@@ -41,7 +41,7 @@ export function buildRain(count = 14000, box = new THREE.Vector3(90, 46, 90)) {
       }`,
     fragmentShader: /* glsl */ `
       varying float vA;
-      void main() { gl_FragColor = vec4(vec3(0.55, 0.65, 0.8) * vA * 0.38, 1.0); }`,
+      void main() { gl_FragColor = vec4(vec3(0.55, 0.65, 0.8) * vA * 0.2, 1.0); }`,
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
