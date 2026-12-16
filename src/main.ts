@@ -8,8 +8,11 @@ import { shadowTexture } from './sim/traffic';
 import { updateDrawDistance } from './util/instancing';
 import { setEnvironment, shared } from './city/materials';
 import { HALF, QUAY, RIVER, WALL } from './city/layout';
+import { DriveGame } from './drive/game';
 
 const params = new URLSearchParams(location.search);
+/** Driving is the default; ?view=, ?cam= or ?mode=view open the free-camera city viewer instead. */
+const DRIVE = !(params.has('view') || params.has('cam') || params.get('mode') === 'view');
 const W = Number(params.get('w')) || window.innerWidth;
 const H = Number(params.get('h')) || window.innerHeight;
 
@@ -158,8 +161,16 @@ let useFx = params.get('fx') !== '0';
 
 // ---------------------------------------------------------------- the Halo GT, parked/driving in each street view
 const loader = new GLTFLoader();
+let game: DriveGame | null = null;
+let driving = DRIVE;
 const carReady = new Promise<void>((resolve) => {
   loader.load('./cars/halo_gt.glb', (g) => {
+    if (DRIVE) {
+      game = new DriveGame(scene, camera, city.layout, city.traffic, g.scene, shadowTexture());
+      (window as any).__drive = game;
+      resolve();
+      return;
+    }
     const spots: [number, number, number][] = [
       [-946.8, -27, 0],             // market: kerbside, facing north (-z)
       [-147.6, -246, 0],            // spire: right-hand lane, facing north
@@ -250,9 +261,31 @@ function drawMapOverlay() {
 
 // ---------------------------------------------------------------- HUD + views UI
 const hud = document.getElementById('hud')!;
-if (params.get('hud') === '0' || (params.has('w') && params.get('hud') !== '1')) hud.style.display = 'none';
 const views = document.getElementById('views')!;
-if (params.get('ui') === '0') views.style.display = 'none';
+function applyUi() {
+  hud.style.display = params.get('hud') === '0' || (params.has('w') && params.get('hud') !== '1') || driving ? 'none' : '';
+  views.style.display = params.get('ui') === '0' || driving ? 'none' : '';
+  game?.setVisible(driving && params.get('ui') !== '0');
+}
+/** Switch between driving and the free camera (F in either). */
+function setDriving(on: boolean) {
+  if (!game) return;
+  driving = on;
+  controls.enabled = !on;
+  if (!on) {
+    const p = game.pose;
+    camera.near = 0.3; camera.fov = 62; camera.updateProjectionMatrix();
+    camera.position.set(p.x - Math.sin(p.h) * 14, 7, p.z - Math.cos(p.h) * 14);
+    controls.target.set(p.x, 1, p.z);
+    controls.update();
+  } else {
+    game.input.takePressed();   // drop keys pressed while flying around
+    game.setCamera(game.cams.mode);
+  }
+  applyUi();
+}
+window.addEventListener('keydown', (e) => { if (e.code === 'KeyF' && game) setDriving(!driving); });
+applyUi();
 for (const name of ['market', 'spire', 'bridge', 'harbor', 'overview', 'map']) {
   const b = document.createElement('button');
   b.textContent = name === 'map' ? 'Map' : VIEWS[name].label;
@@ -304,7 +337,8 @@ function loop() {
   frameMs = frameMs * 0.92 + (now - last) * 0.08;
   fpsAvg = 1000 / frameMs;
   last = now;
-  if (!mapMode) controls.update();
+  if (game && driving) game.update(dt, simTime + dt);
+  else if (!mapMode) controls.update();
   frame(dt);
   updateHud();
   requestAnimationFrame(loop);
@@ -378,10 +412,17 @@ if (params.get('cam')) {
   VIEWS.custom = { label: 'custom', pos: [c[0], c[1], c[2]], target: [c[3], c[4], c[5]], fov: c[6] || 62 };
 }
 setView(params.get('cam') ? 'custom' : params.get('view') ?? 'market');
+if (DRIVE) controls.enabled = false;
 document.getElementById('loading')!.remove();
 carReady.then(() => {
+  if (game) {
+    applyUi();
+    game.update(0, simTime);
+  }
   (window as any).__ready = true;
 });
+/** Automated runs: drive for some seconds without drawing, then pose the cameras for one frame. */
+(window as any).__driveFrame = (dt = 1 / 60) => { if (game) { game.update(dt, simTime); simTime += dt; } };
 if (params.get('loop') !== '0') loop();
 else frame(1 / 60);
 

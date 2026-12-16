@@ -344,8 +344,12 @@ export class Traffic {
     }
   }
 
+  /** The player's car, if any: traffic brakes for it instead of driving through it. */
+  player: { x: number; z: number } | null = null;
+
   update(dt: number, time: number, cam: THREE.Vector3) {
     dt = Math.min(dt, 0.1);
+    const P = this.player;
     for (const l of this.lanes) if (l.cars.length > 1) l.cars.sort((a, b) => b.s - a.s);
     const nodes = this.layout.nodes;
     for (const l of this.lanes) {
@@ -368,6 +372,11 @@ export class Traffic {
           else gap = Math.min(gap, toEnd + Math.max(0, lastIn) - 1);
         }
         if (mustStop) gap = Math.min(gap, toEnd - 0.5);
+        if (P) {
+          const px = P.x - c.x, pz = P.z - c.z;
+          const ahead = px * l.dx + pz * l.dz;
+          if (ahead > 0 && ahead < 40 && Math.abs(px * l.dz - pz * l.dx) < 2.8) gap = Math.min(gap, ahead - CAR_LEN / 2 - 3.2);
+        }
         const target = Math.min(v0, Math.sqrt(Math.max(0, 2 * 5 * Math.max(0, gap - 0.5))));
         const a = THREE.MathUtils.clamp((target - c.v) * 2.0, -9, 2.6);
         c.v = Math.max(0, c.v + a * dt);
@@ -380,6 +389,12 @@ export class Traffic {
         const t = c.turn;
         const vTurn = t.kind === 'S' ? t.from.vmax : 7;
         c.v = Math.min(c.v + 2 * dt, vTurn * c.speedK);
+        if (P) {
+          const px = P.x - c.x, pz = P.z - c.z;
+          const fx = Math.sin(c.heading), fz = Math.cos(c.heading);
+          const ahead = px * fx + pz * fz;
+          if (ahead > 0 && ahead < 9 && Math.abs(px * fz - pz * fx) < 3) c.v = Math.max(0, c.v - 12 * dt);
+        }
         c.s += c.v * dt;
         if (c.s >= t.len) {
           t.inside.splice(t.inside.indexOf(c), 1);
